@@ -40,7 +40,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
         }
 
-        fanMonitor.$peakTemperature
+        fanMonitor.$lapTemperature
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateStatusItem() }
             .store(in: &statusItemSubs)
@@ -50,12 +50,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
 
-        let peak = fanMonitor.peakTemperature
-        let thermal = ThermalStatus.from(peakCelsius: peak)
+        let lap = fanMonitor.lapTemperature
+        let thermal = ThermalStatus.from(lapCelsius: lap)
         let settings = AppSettings.shared
         let showTemp = settings.showMenuBarTemp && thermal.showsMenuBarTemperature
         let title = showTemp
-            ? ThermalStatus.menuBarTemperatureText(celsius: peak, useFahrenheit: settings.useFahrenheit)
+            ? ThermalStatus.menuBarTemperatureText(celsius: lap, useFahrenheit: settings.useFahrenheit)
             : ""
         let signature = "\(showTemp)|\(title)|\(settings.useFahrenheit)|\(thermal.label)"
         guard signature != lastStatusItemSignature else { return }

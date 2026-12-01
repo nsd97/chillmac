@@ -66,27 +66,6 @@ enum PreviewSupport {
         return monitor
     }
 
-    /// Fan monitor seeded for Cool Performance under mild load (~55°C → engaged curve).
-    static var fanMonitorUltra: FanMonitor {
-        let peak: Double = 55
-        let monitor = fanMonitor
-        monitor.peakTemperature = peak
-        monitor.peakTemperatureLabel = "CPU Die"
-        monitor.peakCpuTemperature = peak
-        monitor.peakGpuTemperature = 48.0
-        monitor.peakSsdTemperature = 38.0
-        monitor.coolingEngaged = true
-        monitor.sensors = [
-            TemperatureSensor(id: "Tp09", label: "CPU Die", temperature: peak),
-            TemperatureSensor(id: "TG0P", label: "GPU", temperature: 48.0),
-            TemperatureSensor(id: "TH0x", label: "SSD", temperature: 38.0),
-            TemperatureSensor(id: "TB0T", label: "Battery", temperature: 32.0),
-        ]
-        monitor.performanceCurvePercent =
-            PerformanceCurve.speedPercent(intent: .ultra, temperature: peak) * 100
-        return monitor
-    }
-
     static var cpuInfo: CpuInfo {
         let info = CpuInfo()
         info.userPercent = 28

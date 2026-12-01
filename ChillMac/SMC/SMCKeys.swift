@@ -66,6 +66,8 @@ enum SMCKey {
         ("TDeL", "Display Left"),
         ("TDeR", "Display Right"),
         ("Ts0P", "Palm Rest"),
+        // Undocumented: hottest of TVS0–2. Reads like case skin (between ambient and die, slow-moving).
+        ("TVSx", "Skin (Max)"),
 
         // Intel fallback keys (for compatibility)
         ("TC0P", "CPU Proximity"),

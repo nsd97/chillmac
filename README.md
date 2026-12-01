@@ -24,7 +24,7 @@ A free, open-source macOS menu bar app for monitoring your system and controllin
 ## Features
 
 - **Fan Control** — Live RPM display in the menu bar with per-fan manual speed sliders
-- **Performance Mode** — Automatic fan curves with Low/Medium/High/Max/Ultra presets (Ultra = pure performance curve, not constant full blast)
+- **Cool modes** — Native (macOS owns fans) · Max (keeps the case under 41 °C) · Ultra (under 38 °C) · Full (fans at 100%). Max and Ultra follow lap temperature (skin, battery and palm-rest sensors): they cool hard while the case is over the limit, then ease down to the quietest fan speed that holds it there
 - **CPU Monitor** — Real-time usage graph, top consuming apps, temperature, and uptime
 - **Memory Monitor** — Usage breakdown with donut chart, pressure, swap, and top consumers
 - **Battery Monitor** — Charge gauge, health percentage, cycle count, and temperature
@@ -41,7 +41,7 @@ A free, open-source macOS menu bar app for monitoring your system and controllin
 2. Open the DMG and drag **Fan Sooner** into **Applications** (not Desktop or Downloads)
 3. Launch Fan Sooner — it appears in the menu bar
 4. On first launch, approve it under **System Settings → General → Login Items** (Allow in the Background) so the fan-control helper can run
-5. Settings → Helper should show **Ready** before Max / Ultra will change fan speeds
+5. Settings → Helper should show **Ready** before Max / Ultra / Full will change fan speeds
 
 The DMG is signed, notarized, and stapled — Gatekeeper will let it through. Fan writes need that notarized helper; a dragged Debug build will not.
 
@@ -70,7 +70,7 @@ xcodebuild -project ChillMac.xcodeproj -scheme ChillMac -configuration Debug bui
 | Goal | How |
 |------|-----|
 | Menu bar UI, sensors, Native Cool | Xcode Debug / adhoc Run is fine |
-| Max / Ultra fan control on a real install | Notarized Release app in `/Applications` (`./scripts/build-dmg.sh`) |
+| Max / Ultra / Full fan control on a real install | Notarized Release app in `/Applications` (`./scripts/build-dmg.sh`) |
 
 Copying a Debug `Fan Sooner.app` into `/Applications` looks installed but the privileged helper usually fails to spawn (`EX_CONFIG` / launch constraints). Use the release pipeline (or an equivalent Developer ID sign → notarize → staple) and approve Login Items once.
 
@@ -125,7 +125,7 @@ xcodebuild -project ChillMac.xcodeproj -scheme ChillMac build
 xcodegen generate && xcodebuild -project ChillMac.xcodeproj -scheme ChillMac -destination 'platform=macOS' test
 ```
 
-For Max/Ultra changes, also verify a notarized `/Applications` install (see Install above). Agents: see `AGENTS.md` → **Getting started**.
+For Max/Ultra/Full changes, also verify a notarized `/Applications` install (see Install above). Agents: see `AGENTS.md` → **Getting started**.
 
 ## Project Structure
 

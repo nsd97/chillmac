@@ -35,7 +35,7 @@ Two different “start” paths. Pick the right one:
 
 ### A. Day-to-day UI / monitoring (Xcode Debug)
 
-Fine for menu bar UI, sensors, and Native Cool. Adhoc-signed Debug builds **do not** give a reliable root helper for Max/Ultra.
+Fine for menu bar UI, sensors, and Native Cool. Adhoc-signed Debug builds **do not** give a reliable root helper for Max/Ultra/Full.
 
 ```bash
 brew install xcodegen   # once
@@ -46,7 +46,7 @@ xcodebuild -project ChillMac.xcodeproj -scheme ChillMac -configuration Debug bui
 
 ### B. Fan control that actually works (Release + notarized in `/Applications`)
 
-Max/Ultra need the `SMAppService` LaunchDaemon. Apple requires the **parent app** to be Developer ID–signed and **notarized**. Copying a Debug `.app` into `/Applications` will look installed but the helper dies with `EX_CONFIG` / launch-constraint errors.
+Max/Ultra/Full need the `SMAppService` LaunchDaemon. Apple requires the **parent app** to be Developer ID–signed and **notarized**. Copying a Debug `.app` into `/Applications` will look installed but the helper dies with `EX_CONFIG` / launch-constraint errors.
 
 ```bash
 # 1. .env from .env.example — APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID

@@ -3,74 +3,55 @@ import Testing
 
 @Suite("CoolingEngagement", .tags(.unit, .fan))
 struct CoolingEngagementTests {
-    @Test("cool peak stays idle — Ultra intent does not engage")
-    func ultraSilentWhenCool() {
-        let next = CoolingEngagement.nextState(
-            currentlyEngaged: false,
-            peakCelsius: 40,
-            intent: .ultra,
-            thermalForceEngage: false,
-            secondsInBand: 30
+    private func next(
+        engaged: Bool,
+        lap: Double,
+        intent: CoolIntent,
+        forced: Bool = false,
+        secondsBelowRelease: Double = 0
+    ) -> CoolingEngagementState {
+        CoolingEngagement.nextState(
+            currentlyEngaged: engaged,
+            lapCelsius: lap,
+            intent: intent,
+            thermalForceEngage: forced,
+            secondsBelowRelease: secondsBelowRelease
         )
-        #expect(next == .idle)
     }
 
-    @Test("crossing engage threshold engages")
-    func crossesEngage() {
-        let next = CoolingEngagement.nextState(
-            currentlyEngaged: false,
-            peakCelsius: 56,
-            intent: .ultra,
-            thermalForceEngage: false,
-            secondsInBand: 15
-        )
-        #expect(next == .engaged)
+    @Test("Ultra stays idle below its 37.5 °C target and engages at it")
+    func ultraEngagesAtTarget() {
+        #expect(next(engaged: false, lap: 37.4, intent: .ultra) == .idle)
+        #expect(next(engaged: false, lap: 37.5, intent: .ultra) == .engaged)
     }
 
-    @Test("below release with dwell returns to idle")
-    func releaseWithDwell() {
-        let next = CoolingEngagement.nextState(
-            currentlyEngaged: true,
-            peakCelsius: 40,
-            intent: .ultra,
-            thermalForceEngage: false,
-            secondsInBand: 15
-        )
-        #expect(next == .idle)
+    @Test("Max engages at 40.5 °C")
+    func maxEngagesAtTarget() {
+        #expect(next(engaged: false, lap: 40.4, intent: .max) == .idle)
+        #expect(next(engaged: false, lap: 40.5, intent: .max) == .engaged)
     }
 
-    @Test("below release without dwell stays engaged")
+    @Test("release needs lap ≤ 35.5 °C held for the dwell")
     func releaseNeedsDwell() {
-        let next = CoolingEngagement.nextState(
-            currentlyEngaged: true,
-            peakCelsius: 40,
-            intent: .ultra,
-            thermalForceEngage: false,
-            secondsInBand: 2
-        )
-        #expect(next == .engaged)
+        #expect(next(engaged: true, lap: 35.5, intent: .ultra, secondsBelowRelease: 20) == .idle)
+        #expect(next(engaged: true, lap: 35.5, intent: .ultra, secondsBelowRelease: 19) == .engaged)
+        #expect(next(engaged: true, lap: 36, intent: .ultra, secondsBelowRelease: 60) == .engaged)
     }
 
-    @Test("serious thermal state forces engage even when cool")
+    @Test("Full is always engaged")
+    func fullAlwaysEngaged() {
+        #expect(next(engaged: false, lap: 20, intent: .full) == .engaged)
+        #expect(next(engaged: true, lap: 0, intent: .full, secondsBelowRelease: 999) == .engaged)
+    }
+
+    @Test("Native never engages unless thermal pressure forces it")
+    func nativeIdleUnlessForced() {
+        #expect(next(engaged: false, lap: 50, intent: .native) == .idle)
+        #expect(next(engaged: false, lap: 30, intent: .native, forced: true) == .engaged)
+    }
+
+    @Test("serious thermal state forces engage even when the lap is cool")
     func thermalForceEngage() {
-        let next = CoolingEngagement.nextState(
-            currentlyEngaged: false,
-            peakCelsius: 30,
-            intent: .native,
-            thermalForceEngage: true,
-            secondsInBand: 0
-        )
-        #expect(next == .engaged)
-    }
-
-    @Test("idle means no soft floor")
-    func idleNoFloor() {
-        #expect(CoolingEngagement.softFloorWhileEngaged(intent: .ultra) > 0)
-        #expect(PerformanceCurve.minFloor(intent: .ultra, engaged: false) == 0)
-    }
-
-    @Test("engaged applies soft floor")
-    func engagedSoftFloor() {
-        #expect(PerformanceCurve.minFloor(intent: .ultra, engaged: true) > 0)
+        #expect(next(engaged: false, lap: 25, intent: .max, forced: true) == .engaged)
     }
 }
