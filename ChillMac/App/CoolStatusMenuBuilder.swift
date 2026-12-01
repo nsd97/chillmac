@@ -7,6 +7,7 @@ enum CoolStatusMenuBuilder {
         case modeNative = 100
         case modeMax = 101
         case modeUltra = 102
+        case modeFull = 103
         case settings = 200
         case quit = 201
         case installHelper = 202
@@ -27,6 +28,7 @@ enum CoolStatusMenuBuilder {
         case .modeNative: return .native
         case .modeMax: return .max
         case .modeUltra: return .ultra
+        case .modeFull: return .full
         default: return nil
         }
     }
@@ -36,6 +38,7 @@ enum CoolStatusMenuBuilder {
         case .native: return ItemTag.modeNative.rawValue
         case .max: return ItemTag.modeMax.rawValue
         case .ultra: return ItemTag.modeUltra.rawValue
+        case .full: return ItemTag.modeFull.rawValue
         }
     }
 
@@ -56,7 +59,7 @@ enum CoolStatusMenuBuilder {
         }
 
         // Color scale first — no Cool/status/temp header above it.
-        appendZoneTrack(menu: menu, peakCelsius: monitor.peakTemperature)
+        appendZoneTrack(menu: menu, lapCelsius: monitor.lapTemperature)
         if let throttle = throttleCaption(for: monitor.processThermalState) {
             appendDisabledCaption(menu: menu, title: throttle)
         }
@@ -110,10 +113,10 @@ enum CoolStatusMenuBuilder {
 
     // MARK: - Sections
 
-    private static func appendZoneTrack(menu: NSMenu, peakCelsius: Double) {
+    private static func appendZoneTrack(menu: NSMenu, lapCelsius: Double) {
         let item = NSMenuItem()
         item.isEnabled = false
-        let strip = CoolZoneTrackStrip(peakCelsius: peakCelsius)
+        let strip = CoolZoneTrackStrip(lapCelsius: lapCelsius)
         let host = MenuFirstClickHostingView(rootView: strip)
         host.frame = NSRect(x: 0, y: 0, width: 260, height: 34)
         item.view = host
@@ -251,11 +254,9 @@ private struct CoolModeRowView: View {
 
             Spacer(minLength: 4)
 
-            if mode == .native {
-                Text(mode.description)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-            }
+            Text(mode.caption(useFahrenheit: settings.useFahrenheit))
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -268,11 +269,11 @@ private struct CoolModeRowView: View {
 // MARK: - Zone track
 
 private struct CoolZoneTrackStrip: View {
-    let peakCelsius: Double
+    let lapCelsius: Double
 
     var body: some View {
-        let status = ThermalStatus.from(peakCelsius: peakCelsius)
-        let position = ThermalStatus.zoneTrackPosition(peakCelsius: peakCelsius)
+        let status = ThermalStatus.from(lapCelsius: lapCelsius)
+        let position = ThermalStatus.zoneTrackPosition(lapCelsius: lapCelsius)
 
         VStack(spacing: 4) {
             GeometryReader { geo in

@@ -8,8 +8,10 @@ final class FanMonitor: ObservableObject {
     @Published var smcError: String?
     @Published var helperReady = false
 
-    /// The hottest sensor temperature from the last poll (used by performance mode UI)
+    /// The hottest sensor temperature from the last poll (diagnostics)
     @Published var peakTemperature: Double = 0
+    /// How hot the case feels on a lap: hottest skin / battery / palm-rest sensor. Drives Cool + the scale.
+    @Published var lapTemperature: Double = 0
     /// Label of the sensor currently holding `peakTemperature` (e.g. "CPU Die (Peak)")
     @Published var peakTemperatureLabel: String = ""
     /// Peak temperature for the CPU zone (nil if no CPU sensors discovered)
@@ -62,38 +64,28 @@ final class FanMonitor: ObservableObject {
 
     // MARK: - Thermal Zones
 
-    private enum ThermalZone: String, CaseIterable {
-        case cpu, gpu, memory, ssd, dieVRM, battery, ambient
+    private enum ThermalZone {
+        case cpu, gpu, ssd, lap
     }
 
     /// Which SMC sensor keys belong to each thermal zone
     private static let zoneSensorKeys: [ThermalZone: Set<String>] = [
-        .cpu:     ["Tp09","Tp0T","Tp01","Tp05","Tp0D","Tp0H","Tp0L","Tp0P","Tp0X","Tp0b",
-                   "TCDX","TCMb","TCMz","TCHP","TC0P","TC0D"],
-        .gpu:     ["TPDX","TPMP","TPSP","TG0P","TG0D"],
-        .memory:  ["TRDX","TRD0","TMVR","Tm0P"],
-        .ssd:     ["TH0x","TH0a","TH0b"],
-        .dieVRM:  ["TDVx","TDTP","TDBP","TDCR"],
-        .battery: ["TB0T","TB1T","TB2T"],
-        .ambient: ["TAOL","TDEL","TDER","TDeL","TDeR","Ts0P","TA0P"],
-    ]
-
-    /// Fan affinity weights per zone: (Fan 0 / Left, Fan 1 / Right)
-    /// Higher weight = this fan is more responsible for cooling this zone
-    private static let zoneFanAffinity: [ThermalZone: (left: Double, right: Double)] = [
-        .cpu:     (1.0, 1.0),   // SoC is center — both fans equally
-        .gpu:     (1.0, 1.0),   // GPU is on-die with CPU on Apple Silicon
-        .memory:  (1.0, 1.0),   // On-package DRAM — both fans
-        .ssd:     (0.4, 1.0),   // SSD controller typically near right side
-        .dieVRM:  (0.8, 0.8),   // Distributed power delivery
-        .battery: (0.6, 0.6),   // Batteries span both sides, low priority
-        .ambient: (0.5, 0.5),   // General — minimal contribution
+        .cpu: ["Tp09","Tp0T","Tp01","Tp05","Tp0D","Tp0H","Tp0L","Tp0P","Tp0X","Tp0b",
+               "TCDX","TCMb","TCMz","TCHP","TC0P","TC0D"],
+        .gpu: ["TPDX","TPMP","TPSP","TG0P","TG0D"],
+        .ssd: ["TH0x","TH0a","TH0b"],
+        // What a lap feels: skin max, battery cells on the bottom case, palm rest.
+        // ponytail: Macs with none of these (desktops) read 0 → Max/Ultra never engage, macOS keeps
+        // the fans; Full still works. Add a die-temperature fallback if desktops need Max/Ultra.
+        .lap: ["TVSx","TB0T","TB1T","TB2T","Ts0P"],
     ]
 
     // MARK: - Fan Speed Smoothing
 
-    /// Per-zone exponential moving average of peak temperature
-    private var smoothedZoneTemps: [ThermalZone: Double] = [:]
+    /// Exponential moving average of lap temperature while engaged
+    private var smoothedLap: Double?
+    /// Fan level (0…1) that holds the lap at target — the controller's integral state while engaged
+    private var holdFan: Double?
     /// Track the last RPM we actually sent to each fan for gradual ramping
     private var lastSentRPM: [Int: Double] = [:]
 
@@ -103,8 +95,8 @@ final class FanMonitor: ObservableObject {
     private var observersInstalled = false
     /// Track whether performance curve is suspended (screen sleep/lock)
     private var performanceSuspended = false
-    /// Hysteresis: seconds spent in current engage/release temperature band
-    private var engagementBandSeconds: TimeInterval = 0
+    /// Hysteresis: seconds lap temperature has stayed at or below the release point while engaged
+    private var secondsBelowRelease: TimeInterval = 0
     private var lastEngagementEval: Date?
     /// Cached ProcessInfo thermal gate
     private var thermalForceEngage = false
@@ -229,7 +221,8 @@ final class FanMonitor: ObservableObject {
         }
 
         wasPerformanceModeActive = false
-        smoothedZoneTemps.removeAll()
+        smoothedLap = nil
+        holdFan = nil
         lastSentRPM.removeAll()
         DispatchQueue.main.async {
             self.manualOverrides.removeAll()
@@ -448,7 +441,7 @@ final class FanMonitor: ObservableObject {
             let cpuPeak = zonePeak(.cpu)
             let gpuPeak = zonePeak(.gpu)
             let ssdPeak = zonePeak(.ssd)
-            let sensorsByKey = self.discoveredSensors
+            let lapPeak = zonePeak(.lap)
             let batterySaverShouldSuppress = performanceMode && helperReadySnapshot
                 ? self.checkBatterySaver(policy: batterySaverPolicy)
                 : false
@@ -490,6 +483,9 @@ final class FanMonitor: ObservableObject {
                 if abs(self.peakSsdTemperature - ssdPeak) >= tempEpsilon {
                     self.peakSsdTemperature = ssdPeak
                 }
+                if abs(self.lapTemperature - lapPeak) >= tempEpsilon {
+                    self.lapTemperature = lapPeak
+                }
                 // Only publish sensor array UI data when the menu is visible
                 if self.isMenuVisible {
                     if self.sensors != stableSensors {
@@ -499,7 +495,7 @@ final class FanMonitor: ObservableObject {
                 // Defer curve/UI publishes to the next turn so they don't land mid-body
                 // while SwiftUI is still applying the fan/sensor updates above.
                 DispatchQueue.main.async {
-                    self.applyPerformanceCurve(sensors: sensorsByKey, batterySaverShouldSuppress: batterySaverShouldSuppress)
+                    self.applyPerformanceCurve(batterySaverShouldSuppress: batterySaverShouldSuppress)
                 }
             }
         }
@@ -507,7 +503,7 @@ final class FanMonitor: ObservableObject {
 
     // MARK: - Performance Mode Fan Curve
 
-    private func applyPerformanceCurve(sensors: [String: TemperatureSensor], batterySaverShouldSuppress: Bool) {
+    private func applyPerformanceCurve(batterySaverShouldSuppress: Bool) {
         // Skip fan commands while system is asleep or performance is suspended (screen lock/sleep)
         guard !systemAsleep, !performanceSuspended else { return }
 
@@ -531,7 +527,7 @@ final class FanMonitor: ObservableObject {
         if wasPerformanceModeActive && !coolOn {
             wasPerformanceModeActive = false
             coolingEngaged = false
-            engagementBandSeconds = 0
+            secondsBelowRelease = 0
             lastEngagementEval = nil
             handFansToAuto(helper: helper)
             return
@@ -544,46 +540,31 @@ final class FanMonitor: ObservableObject {
         wasPerformanceModeActive = true
 
         let intent = AppSettings.shared.coolIntent
-        let peak = sensors.values.map(\.temperature).max() ?? peakTemperature
+        let lap = lapTemperature
 
-        // Track time in engage/release band for hysteresis
+        // Hysteresis: how long the lap has sat at or below the release point, fans eased to idle
         let now = Date()
-        let dt: TimeInterval
-        if let last = lastEngagementEval {
-            dt = min(now.timeIntervalSince(last), 5)
-        } else {
-            dt = 2
-        }
+        let dt = lastEngagementEval.map { min(now.timeIntervalSince($0), 5) } ?? 2
         lastEngagementEval = now
-
-        let engageAt = CoolingEngagement.engageCelsius(intent: intent)
-        let releaseAt = CoolingEngagement.releaseCelsius(intent: intent)
-        if coolingEngaged {
-            if peak <= releaseAt {
-                engagementBandSeconds += dt
-            } else {
-                engagementBandSeconds = 0
-            }
+        if coolingEngaged, (holdFan ?? 0) <= CoolingEngagement.releaseFanLevel,
+           let release = CoolingEngagement.releaseCelsius(intent: intent), lap <= release {
+            secondsBelowRelease += dt
         } else {
-            if peak >= engageAt {
-                engagementBandSeconds += dt
-            } else {
-                engagementBandSeconds = 0
-            }
+            secondsBelowRelease = 0
         }
 
         let next = CoolingEngagement.nextState(
             currentlyEngaged: coolingEngaged,
-            peakCelsius: peak,
+            lapCelsius: lap,
             intent: intent,
             thermalForceEngage: thermalForceEngage,
-            secondsInBand: engagementBandSeconds
+            secondsBelowRelease: secondsBelowRelease
         )
 
         if next == .idle {
             if coolingEngaged {
                 coolingEngaged = false
-                engagementBandSeconds = 0
+                secondsBelowRelease = 0
                 handFansToAuto(helper: helper)
             }
             if performanceCurvePercent != 0 {
@@ -594,80 +575,39 @@ final class FanMonitor: ObservableObject {
 
         if !coolingEngaged {
             coolingEngaged = true
-            engagementBandSeconds = 0
+            secondsBelowRelease = 0
         }
 
-        let floor = PerformanceCurve.minFloor(intent: intent, engaged: true)
-        let smoothFactor = PerformanceCurve.smoothingFactor(intent: intent)
-        let upRate = PerformanceCurve.rampUpRate(intent: intent)
-        let downRate = PerformanceCurve.rampDownRate(intent: intent)
+        // One smoothed lap temperature drives every fan. The hold starts from the fans' current speed
+        // so taking over from macOS is seamless. Serious/critical thermal state → 100%
+        // (Apple: "Fans are running at maximum speed"), still slew-limited below.
+        let smoothed = smoothedLap.map { $0 + PerformanceCurve.smoothing * (lap - $0) } ?? lap
+        smoothedLap = smoothed
+        let currentLevel = fans.map { min(max(($0.currentRPM - $0.minRPM) / ($0.maxRPM - $0.minRPM), 0), 1) }.max() ?? 0
+        let control = PerformanceCurve.step(hold: holdFan ?? currentLevel, lapCelsius: smoothed, intent: intent)
+        holdFan = control.hold
+        let pct = thermalForceEngage ? 1 : control.fan
 
-        // Per-zone smoothed temp → curve % contribution
-        var zonePcts: [ThermalZone: Double] = [:]
-        for zone in ThermalZone.allCases {
-            guard let zoneKeys = Self.zoneSensorKeys[zone] else { continue }
-            let zonePeak = zoneKeys.compactMap { sensors[$0]?.temperature }.max()
-            guard let zoneTemp = zonePeak, zoneTemp > 0 else { continue }
-
-            if let prev = smoothedZoneTemps[zone] {
-                smoothedZoneTemps[zone] = prev + smoothFactor * (zoneTemp - prev)
-            } else {
-                smoothedZoneTemps[zone] = zoneTemp
-            }
-            zonePcts[zone] = PerformanceCurve.speedPercent(
-                intent: intent,
-                temperature: smoothedZoneTemps[zone]!
-            )
-        }
-
-        // Each fan = max contribution across zones (weighted by zone-fan affinity)
-        var fanPcts: [Int: Double] = [:]
-        let isSingleFan = fans.count <= 1
-        for (zone, pct) in zonePcts {
-            guard let affinity = Self.zoneFanAffinity[zone] else { continue }
-            if isSingleFan {
-                let contribution = pct * max(affinity.left, affinity.right)
-                fanPcts[0] = max(fanPcts[0] ?? 0, contribution)
-            } else {
-                fanPcts[0] = max(fanPcts[0] ?? 0, pct * affinity.left)
-                fanPcts[1] = max(fanPcts[1] ?? 0, pct * affinity.right)
-                for fan in fans where fan.id > 1 {
-                    let contribution = pct * max(affinity.left, affinity.right)
-                    fanPcts[fan.id] = max(fanPcts[fan.id] ?? 0, contribution)
-                }
-            }
-        }
-
-        // Soft floor only while engaged
-        for fan in fans {
-            fanPcts[fan.id] = max(fanPcts[fan.id] ?? 0, floor)
-        }
-
-        let maxPct = fanPcts.values.max() ?? floor
-        let curvePercent = maxPct * 100
+        let curvePercent = pct * 100
         if abs(performanceCurvePercent - curvePercent) >= 0.5 {
             performanceCurvePercent = curvePercent
         }
 
         for fan in fans {
-            let pct = fanPcts[fan.id] ?? floor
             let desiredRPM = fan.minRPM + pct * (fan.maxRPM - fan.minRPM)
-
-            var rampedRPM = desiredRPM
-            if let lastRPM = lastSentRPM[fan.id] {
-                let delta = desiredRPM - lastRPM
-                if delta > 0 {
-                    rampedRPM = min(desiredRPM, lastRPM + upRate)
-                } else {
-                    rampedRPM = max(desiredRPM, lastRPM - downRate)
-                }
-            }
-
+            // Glide from the last command, or from the fan's actual speed when taking over from macOS.
+            let fromRPM = lastSentRPM[fan.id] ?? max(fan.currentRPM, fan.minRPM)
+            let rampedRPM = min(
+                max(desiredRPM, fromRPM - PerformanceCurve.rampDownRPMPerPoll),
+                fromRPM + PerformanceCurve.rampUpRPMPerPoll
+            )
             let rounded = (rampedRPM / 100).rounded() * 100
 
             let currentTarget = targetOverrides[fan.id] ?? -1
             let alreadyManual = manualOverrides[fan.id] == true
-            guard abs(rounded - currentTarget) >= 100 || !alreadyManual else { continue }
+            // Deadband on the unrounded value: a demand sitting on a rounding boundary must not
+            // flip the target ±100 RPM every few polls.
+            guard abs(rampedRPM - currentTarget) >= 100 || !alreadyManual else { continue }
 
             let fanId = fan.id
             let rpmToSend = Int(rounded)
@@ -696,7 +636,8 @@ final class FanMonitor: ObservableObject {
         if performanceCurvePercent != 0 {
             performanceCurvePercent = 0
         }
-        smoothedZoneTemps.removeAll()
+        smoothedLap = nil
+        holdFan = nil
         lastSentRPM.removeAll()
     }
 

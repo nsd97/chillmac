@@ -1,68 +1,35 @@
 import Foundation
 
-/// Pure temperature → fan-speed math for each `CoolIntent` while engaged.
-/// Idle (not engaged) ⇒ no curve / no floor — macOS auto owns the fans.
+/// Lap-temperature fan control while a Cool mode is engaged: aggressive to cool, gentle to stay.
+/// Idle (not engaged) ⇒ no control — macOS auto owns the fans.
 enum PerformanceCurve {
-    /// Soft floor only while engaged. Idle always returns 0 (no app floor).
-    static func minFloor(intent: CoolIntent, engaged: Bool) -> Double {
-        guard engaged else { return 0 }
-        return CoolingEngagement.softFloorWhileEngaged(intent: intent)
+    /// Hold this far under the mode's lap limit so "Under 38°" stays true through sensor noise.
+    static let holdMarginCelsius = 0.5
+    /// Over target: extra fan per °C on top of the hold level (2 °C over → 100%).
+    static let kickPerCelsius = 0.5
+    /// Hold level change per °C of error per 2 s poll — climbs fast while too hot, eases down slowly
+    /// while cool, so it settles on the least fan that keeps the lap at target.
+    static let holdUpPerCelsius = 0.005
+    static let holdDownPerCelsius = 0.003
+    /// EMA weight per 2 s poll (~20 s time constant) — irons out the sensors' 0.1 °C ticks.
+    static let smoothing = 0.1
+    /// Slew limits per 2 s poll: min → max in ~10 s when it needs to cool, max → min over ~80 s.
+    static let rampUpRPMPerPoll = 800.0
+    static let rampDownRPMPerPoll = 100.0
+
+    /// Lap temperature the mode holds. nil for Native (macOS) and Full (always 100%).
+    static func targetCelsius(intent: CoolIntent) -> Double? {
+        intent.lapLimitCelsius.map { $0 - holdMarginCelsius }
     }
 
-    static func rampUpRate(intent: CoolIntent) -> Double {
-        switch intent {
-        case .native: return 400
-        case .max: return 1200
-        case .ultra: return 3500
-        }
-    }
-
-    static func rampDownRate(intent: CoolIntent) -> Double {
-        switch intent {
-        case .native: return 150
-        case .max: return 400
-        case .ultra: return 800
-        }
-    }
-
-    static func smoothingFactor(intent: CoolIntent) -> Double {
-        switch intent {
-        case .native: return 0.15
-        case .max: return 0.35
-        case .ultra: return 0.70
-        }
-    }
-
-    /// Maps smoothed peak zone temperature to fan speed % while engaged.
-    /// Curves start near the soft floor at cool-for-engaged temps and ramp up.
-    static func speedPercent(intent: CoolIntent, temperature temp: Double) -> Double {
-        let floor = CoolingEngagement.softFloorWhileEngaged(intent: intent)
-        switch intent {
-        case .native:
-            // Former Quiet curve — kept for Native intent math; Native mode itself leaves fans to macOS.
-            switch temp {
-            case ...70: return floor
-            case 70..<85: return floor + (temp - 70) / 15.0 * (0.30 - floor)
-            case 85..<95: return 0.30 + (temp - 85) / 10.0 * 0.30
-            case 95..<105: return 0.60 + (temp - 95) / 10.0 * 0.20
-            default: return 0.80
-            }
-        case .max:
-            switch temp {
-            case ...45: return floor
-            case 45..<58: return floor + (temp - 45) / 13.0 * (0.50 - floor)
-            case 58..<70: return 0.50 + (temp - 58) / 12.0 * 0.25
-            case 70..<82: return 0.75 + (temp - 70) / 12.0 * 0.20
-            default: return 1.0
-            }
-        case .ultra:
-            // Steep when hot (former Ultra hot behavior) — but floor only while engaged.
-            switch temp {
-            case ...35: return floor
-            case 35..<48: return floor + (temp - 35) / 13.0 * (0.85 - floor)
-            case 48..<60: return 0.85 + (temp - 48) / 12.0 * 0.15
-            default: return 1.0
-            }
-        }
+    /// One 2 s control step. `hold` is the fan level (0…1) that keeps the lap at target.
+    /// Returns the updated hold and the fan level to apply now.
+    static func step(hold: Double, lapCelsius: Double, intent: CoolIntent) -> (hold: Double, fan: Double) {
+        if intent == .full { return (1, 1) }
+        guard let target = targetCelsius(intent: intent) else { return (0, 0) }
+        let error = lapCelsius - target
+        let rate = error > 0 ? holdUpPerCelsius : holdDownPerCelsius
+        let newHold = min(max(hold + rate * error, 0), 1)
+        return (newHold, min(newHold + kickPerCelsius * max(error, 0), 1))
     }
 }

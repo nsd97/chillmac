@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// Shared Good / Warm / Hot vocabulary for Cool menu + menu bar.
+/// Shared Good / Warm / Hot vocabulary for the Cool menu scale + menu bar, keyed to lap temperature.
 enum ThermalStatus: Equatable {
     case unknown
     case good
     case warm
     case hot
 
-    /// Same thresholds as the Cool zone track: Warm ≥ 75°C, Hot ≥ 90°C.
-    static func from(peakCelsius: Double) -> ThermalStatus {
-        guard peakCelsius > 0 else { return .unknown }
-        if peakCelsius >= 90 { return .hot }
-        if peakCelsius >= 75 { return .warm }
+    /// Warm from Ultra's lap limit, Hot from Max's — Ultra keeps you Good, Max keeps you out of Hot.
+    static func from(lapCelsius: Double) -> ThermalStatus {
+        guard lapCelsius > 0 else { return .unknown }
+        if lapCelsius >= CoolIntent.maxLapLimit { return .hot }
+        if lapCelsius >= CoolIntent.ultraLapLimit { return .warm }
         return .good
     }
 
@@ -46,12 +46,14 @@ enum ThermalStatus: Equatable {
         }
     }
 
-    /// Marker position 0…1 on the Cool zone track (prototype: 30–100°C mapped).
-    static func zoneTrackPosition(peakCelsius: Double) -> Double {
-        let x = max(30.0, min(100.0, peakCelsius))
-        if x <= 75 { return ((x - 30) / 45) * 0.55 }
-        if x <= 90 { return 0.55 + ((x - 75) / 15) * 0.20 }
-        return 0.75 + ((x - 90) / 10) * 0.25
+    /// Marker position 0…1 on the Cool zone track: 30 °C → 0, Warm edge → 0.55, Hot edge → 0.75,
+    /// Hot + 5 °C → 1 — lines up with the track's green / orange / red stops.
+    static func zoneTrackPosition(lapCelsius: Double) -> Double {
+        let warm = CoolIntent.ultraLapLimit, hot = CoolIntent.maxLapLimit
+        let x = max(30, min(hot + 5, lapCelsius))
+        if x <= warm { return (x - 30) / (warm - 30) * 0.55 }
+        if x <= hot { return 0.55 + (x - warm) / (hot - warm) * 0.20 }
+        return 0.75 + (x - hot) / 5 * 0.25
     }
 
     /// Appends Limited / Throttled from ProcessInfo thermal state when not nominal.
@@ -72,7 +74,10 @@ enum ThermalStatus: Equatable {
         return "\(Int(celsius.rounded()))°"
     }
 
+    /// Raw sensor rows (CPU / GPU / SSD) — die-scale thresholds, not lap comfort.
     static func color(forCelsius celsius: Double) -> Color {
-        from(peakCelsius: celsius).color
+        if celsius >= 90 { return .red }
+        if celsius >= 75 { return .orange }
+        return .green
     }
 }

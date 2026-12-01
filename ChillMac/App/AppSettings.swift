@@ -30,7 +30,7 @@ final class AppSettings: ObservableObject {
 
     @AppStorage("useFahrenheit") var useFahrenheit = false
     @AppStorage("appearanceMode") var appearanceMode: AppearanceMode = .dark
-    /// Cool engaged (Max / Ultra). Native sets this false.
+    /// Cool engaged (Max / Ultra / Full). Native sets this false.
     @AppStorage("performanceMode") var performanceMode = false
     @AppStorage("coolIntent") private var coolIntentRaw: String = CoolIntent.max.rawValue
     @AppStorage("showScrollIndicators") var showScrollIndicators = true
@@ -49,13 +49,13 @@ final class AppSettings: ObservableObject {
     static let detailPanelMaxHeight: CGFloat = 800
     static let detailPanelDefaultHeight: CGFloat = 560
 
-    /// Intent used by the engagement curve while Cool is on (Max / Ultra).
+    /// Intent used by the engagement curve while Cool is on (Max / Ultra / Full).
     var coolIntent: CoolIntent {
         get { CoolIntent.migrated(fromLegacyRaw: coolIntentRaw) }
         set { coolIntentRaw = newValue.rawValue }
     }
 
-    /// Single source of truth for the Cool menu: Native · Max · Ultra.
+    /// Single source of truth for the Cool menu: Native · Max · Ultra · Full.
     var coolMode: CoolIntent {
         guard performanceMode else { return .native }
         let intent = coolIntent
@@ -68,7 +68,7 @@ final class AppSettings: ObservableObject {
         case .native:
             performanceMode = false
             coolIntentRaw = CoolIntent.native.rawValue
-        case .max, .ultra:
+        case .max, .ultra, .full:
             performanceMode = true
             coolIntentRaw = mode.rawValue
         }

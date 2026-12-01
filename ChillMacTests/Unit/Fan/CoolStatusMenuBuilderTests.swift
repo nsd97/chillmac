@@ -7,6 +7,7 @@ struct CoolStatusMenuBuilderTests {
         (CoolIntent.native, CoolStatusMenuBuilder.ItemTag.modeNative.rawValue),
         (CoolIntent.max, CoolStatusMenuBuilder.ItemTag.modeMax.rawValue),
         (CoolIntent.ultra, CoolStatusMenuBuilder.ItemTag.modeUltra.rawValue),
+        (CoolIntent.full, CoolStatusMenuBuilder.ItemTag.modeFull.rawValue),
     ])
     func tagRoundTrip(intent: CoolIntent, expectedTag: Int) {
         #expect(CoolStatusMenuBuilder.tag(for: intent) == expectedTag)
