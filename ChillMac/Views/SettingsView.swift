@@ -42,6 +42,11 @@ struct SettingsView: View {
                     }
 
                     Toggle("Keep Cool When Closed on AC", isOn: $settings.keepFansClosedOnPower)
+
+                    Toggle(isOn: $settings.closedLidCooling) {
+                        Text("Fans Up When Closed and Very Hot")
+                        Text("In Native, from \(ThermalStatus.menuBarTemperatureText(celsius: ClosedLidCooling.startCelsius, useFahrenheit: settings.useFahrenheit)). Open the lid and macOS has the fans again.")
+                    }
                 }
 
                 Section("Battery Saver") {
@@ -68,7 +73,7 @@ struct SettingsView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Fan control helper")
-                        Text("Not needed for Native. Required for Max, Ultra & Full.")
+                        Text("Needed for Max, Ultra, Full, and for fans up when closed.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

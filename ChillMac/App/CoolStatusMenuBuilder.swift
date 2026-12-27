@@ -76,7 +76,7 @@ enum CoolStatusMenuBuilder {
             menu.addItem(modeItem(mode, actions: actions))
         }
 
-        if settings.coolMode != .native, !monitor.helperReady {
+        if settings.coolMode != .native || settings.closedLidCooling, !monitor.helperReady {
             menu.addItem(.separator())
             appendDisabledCaption(
                 menu: menu,

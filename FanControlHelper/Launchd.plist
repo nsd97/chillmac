@@ -8,6 +8,8 @@
     <string>Contents/Library/HelperTools/com.idevtim.ChillMac.Helper</string>
     <key>RunAtLoad</key>
     <true/>
+    <key>KeepAlive</key>
+    <true/>
     <key>AssociatedBundleIdentifiers</key>
     <array>
         <string>com.idevtim.ChillMac</string>

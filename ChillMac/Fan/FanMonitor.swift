@@ -80,6 +80,8 @@ final class FanMonitor: ObservableObject {
         .lap: ["TVSx","TB0T","TB1T","TB2T","Ts0P"],
     ]
 
+    private static let chipSensorKeys = zoneSensorKeys[.cpu, default: []].union(zoneSensorKeys[.gpu, default: []])
+
     // MARK: - Fan Speed Smoothing
 
     /// Exponential moving average of lap temperature while engaged
@@ -88,6 +90,12 @@ final class FanMonitor: ObservableObject {
     private var holdFan: Double?
     /// Track the last RPM we actually sent to each fan for gradual ramping
     private var lastSentRPM: [Int: Double] = [:]
+    private var lastSentAt: [Int: Date] = [:]
+
+    /// Fans up while the lid is closed and the chip is really hot, in Native
+    private var closedLid = ClosedLidCooling()
+    /// The last speed macOS wanted, as a part of the top speed. Used only on `smcQueue`.
+    private var macOSLevel = 0.0
 
     /// Track whether system is asleep so we skip fan commands
     private var systemAsleep = false
@@ -179,6 +187,8 @@ final class FanMonitor: ObservableObject {
     @objc private func handleScreenWake() {
         NSLog("FanMonitor: screen woke (lid opened)")
         performanceSuspended = false
+        // Don't wait for the next poll to give the fans back
+        if closedLid.level != nil { poll() }
         resumePerformanceImmediately()
     }
 
@@ -289,22 +299,25 @@ final class FanMonitor: ObservableObject {
         removeSystemObservers()
     }
 
-    /// Current poll interval: 2s when menu visible or performance mode active, 10s idle
+    /// Current poll interval: 2s when menu visible, performance mode active or getting hot with the lid closed, 10s idle
     private var currentPollInterval: TimeInterval {
-        if isMenuVisible || AppSettings.shared.performanceMode { return 2.0 }
+        if isMenuVisible || AppSettings.shared.performanceMode || closedLid.isWatchingClosely { return 2.0 }
         return 10.0
     }
 
     private func schedulePollTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: currentPollInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: currentPollInterval, repeats: true) { [weak self] _ in
             self?.poll()
         }
+        // .common: also while the menu is open, or the helper takes the silence for a crash
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     /// Re-evaluate poll interval when conditions change
     func updatePollInterval() {
-        guard timer != nil else { return }
+        guard let timer, timer.timeInterval != currentPollInterval else { return }
         schedulePollTimer()
     }
 
@@ -318,6 +331,7 @@ final class FanMonitor: ObservableObject {
         pollInFlight = true
         let menuVisible = isMenuVisible
         let performanceMode = AppSettings.shared.performanceMode
+        let closedLidCooling = AppSettings.shared.closedLidCooling && !performanceMode
         let helperReadySnapshot = helperReady
         let manualOverridesSnapshot = manualOverrides
         let targetOverridesSnapshot = targetOverrides
@@ -331,6 +345,7 @@ final class FanMonitor: ObservableObject {
             guard let self else { return }
             var updatedFans: [FanInfo]?
             var pollError: String?
+            let lidClosed = closedLidCooling && Lid.isClosed
 
             // Read fans
             do {
@@ -339,10 +354,11 @@ final class FanMonitor: ObservableObject {
 
                 var fanSnapshot: [FanInfo] = []
 
-                // Full read every cycle when visible; every 15th cycle (~30s) when hidden
-                // to keep diagnostic samples accurate without constant IOKit overhead
+                // Full read every cycle when visible or when the app may hold the fans, to see that the last
+                // command worked; every 15th cycle when hidden to keep diagnostic samples accurate
+                // without constant IOKit overhead
                 self.backgroundPollCount += 1
-                let needsFullRead = menuVisible || (!menuVisible && self.backgroundPollCount % 15 == 0)
+                let needsFullRead = menuVisible || performanceMode || lidClosed || self.backgroundPollCount % 15 == 0
 
                 for i in 0..<fanCount {
                     let current = self.clampRPM((try? smc.readFanSpeed(index: i)) ?? 0)
@@ -373,7 +389,7 @@ final class FanMonitor: ObservableObject {
                     let isManual: Bool
                     if needsFullRead {
                         target = self.clampRPM((try? smc.readFanTargetSpeed(index: i)) ?? 0)
-                        isManual = (try? smc.readFanMode(index: i)) ?? false
+                        isManual = (try? smc.readFanMode(index: i)) ?? manualOverridesSnapshot[i] ?? false
                     } else {
                         target = targetOverridesSnapshot[i] ?? 0
                         isManual = manualOverridesSnapshot[i] ?? false
@@ -402,6 +418,10 @@ final class FanMonitor: ObservableObject {
                 }
 
                 updatedFans = fanSnapshot
+                if lidClosed, let fan = fanSnapshot.first,
+                   let wanted = (try? smc.readMacOSFanSpeed()) ?? (fan.isManualMode ? nil : fan.targetRPM) {
+                    self.macOSLevel = self.clampRPM(wanted) / fan.maxRPM
+                }
             } catch {
                 pollError = error.localizedDescription
             }
@@ -415,9 +435,12 @@ final class FanMonitor: ObservableObject {
                 keysToProbe = SMCKey.temperatureKeys
             }
 
+            // Only what the chip answered just now: `discoveredSensors` keeps old values
+            var hottestNow: Double?
             for (key, label) in keysToProbe {
                 if let temp = try? smc.readTemperature(key: key), temp > 0, temp < 150 {
                     self.discoveredSensors[key] = TemperatureSensor(id: key, label: label, temperature: temp)
+                    if Self.chipSensorKeys.contains(key) { hottestNow = max(hottestNow ?? 0, temp) }
                 }
             }
 
@@ -442,6 +465,7 @@ final class FanMonitor: ObservableObject {
             let gpuPeak = zonePeak(.gpu)
             let ssdPeak = zonePeak(.ssd)
             let lapPeak = zonePeak(.lap)
+            let macOSLevel = self.macOSLevel
             let batterySaverShouldSuppress = performanceMode && helperReadySnapshot
                 ? self.checkBatterySaver(policy: batterySaverPolicy)
                 : false
@@ -456,10 +480,10 @@ final class FanMonitor: ObservableObject {
                     self.smcError = nil
                 }
 
-                // Only publish when menu is visible or performance mode needs fan data,
+                // Only publish when menu is visible or somebody needs fan data (a Cool mode, the closed lid),
                 // to avoid unnecessary SwiftUI view diffs while the menu is closed.
                 if let updatedFans,
-                   (self.isMenuVisible || performanceMode),
+                   (self.isMenuVisible || performanceMode || lidClosed),
                    self.fans != updatedFans {
                     self.fans = updatedFans
                 }
@@ -495,8 +519,56 @@ final class FanMonitor: ObservableObject {
                 // Defer curve/UI publishes to the next turn so they don't land mid-body
                 // while SwiftUI is still applying the fan/sensor updates above.
                 DispatchQueue.main.async {
+                    self.applyClosedLidCooling(lidClosed: lidClosed, hottest: hottestNow, macOSLevel: macOSLevel)
                     self.applyPerformanceCurve(batterySaverShouldSuppress: batterySaverShouldSuppress)
+                    self.updatePollInterval()
                 }
+            }
+        }
+    }
+
+    // MARK: - Fans Up With the Lid Closed
+
+    /// Doesn't look at `systemAsleep` or `performanceSuspended`: with the lid closed macOS mostly doesn't say
+    /// "did wake" or "screen woke", so they would stay set all night.
+    private func applyClosedLidCooling(lidClosed: Bool, hottest: Double?, macOSLevel: Double) {
+        guard let helper, helperReady else { return }
+        let hadFans = closedLid.level != nil
+        guard let level = closedLid.step(lidClosed: lidClosed, hottest: hottest, now: .now) else {
+            if hadFans { handFansToAuto(helper: helper) }
+            return
+        }
+        if performanceCurvePercent != level * 100 { performanceCurvePercent = level * 100 }
+        for fan in fans {
+            let rpm = ClosedLidCooling.rpm(
+                level: level, macOSLevel: macOSLevel, minRPM: fan.minRPM, maxRPM: fan.maxRPM
+            )
+            send(rpm, to: fan, helper: helper)
+        }
+    }
+
+    /// Sends a speed if it's new, if the chip doesn't have the last one (macOS or the helper took the fan back),
+    /// and every 10 s as a sign of life: after 30 s without one the helper gives the fans back.
+    private func send(_ rpm: Int, to fan: FanInfo, helper: HelperConnection) {
+        let target = targetOverrides[fan.id] ?? -1
+        let chipHasIt = manualOverrides[fan.id] == true && fan.isManualMode && abs(fan.targetRPM - target) < 100
+        let now = Date()
+        guard Double(rpm) != target || !chipHasIt || now.timeIntervalSince(lastSentAt[fan.id] ?? .distantPast) >= 10
+        else { return }
+        lastSentAt[fan.id] = now
+
+        let fanId = fan.id
+        helper.setFanSpeed(fanIndex: fanId, rpm: rpm) { [weak self] ok, _ in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                FanTargetCommit.apply(
+                    ok: ok,
+                    fanId: fanId,
+                    rpm: Double(rpm),
+                    manualOverrides: &self.manualOverrides,
+                    targetOverrides: &self.targetOverrides,
+                    lastSentRPM: &self.lastSentRPM
+                )
             }
         }
     }
@@ -603,27 +675,10 @@ final class FanMonitor: ObservableObject {
             )
             let rounded = (rampedRPM / 100).rounded() * 100
 
-            let currentTarget = targetOverrides[fan.id] ?? -1
-            let alreadyManual = manualOverrides[fan.id] == true
             // Deadband on the unrounded value: a demand sitting on a rounding boundary must not
             // flip the target ±100 RPM every few polls.
-            guard abs(rampedRPM - currentTarget) >= 100 || !alreadyManual else { continue }
-
-            let fanId = fan.id
-            let rpmToSend = Int(rounded)
-            helper.setFanSpeed(fanIndex: fanId, rpm: rpmToSend) { [weak self] ok, _ in
-                guard let self else { return }
-                DispatchQueue.main.async {
-                    FanTargetCommit.apply(
-                        ok: ok,
-                        fanId: fanId,
-                        rpm: Double(rpmToSend),
-                        manualOverrides: &self.manualOverrides,
-                        targetOverrides: &self.targetOverrides,
-                        lastSentRPM: &self.lastSentRPM
-                    )
-                }
-            }
+            let currentTarget = targetOverrides[fan.id] ?? -1
+            send(Int(abs(rampedRPM - currentTarget) >= 100 ? rounded : currentTarget), to: fan, helper: helper)
         }
     }
 

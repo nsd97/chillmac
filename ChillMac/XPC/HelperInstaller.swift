@@ -28,10 +28,6 @@ enum HelperInstaller {
             return true
         } catch {
             NSLog("HelperInstaller: registration failed — \(error) status=\(service.status.rawValue)")
-            // Code 1 / disabled BTM entry — send the user to Login Items to re-enable.
-            if service.status == .requiresApproval || service.status == .notRegistered {
-                openLoginItemsSettings()
-            }
             return false
         }
     }
@@ -60,10 +56,14 @@ enum HelperInstaller {
             done.signal()
         }
         _ = done.wait(timeout: .now() + 5)
-        Thread.sleep(forTimeInterval: 0.25)
+        // macOS refuses for a few seconds while the old helper is still going away
+        for _ in 0..<5 {
+            Thread.sleep(forTimeInterval: 1)
+            try? service.register()
+            if service.status == .enabled || service.status == .requiresApproval { return true }
+        }
         return register()
     }
-
 
     /// Open Login Items / Background approvals when the daemon is waiting on admin consent.
     static func openApprovalSettingsIfNeeded() {

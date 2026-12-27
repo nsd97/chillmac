@@ -112,7 +112,10 @@ scripts/
 - **StatusBarController** shows fan RPM in menu bar, manages NSPopover + detail panels
 - **DetailPanelController** manages floating NSPanels adjacent to the main popover
 - **SMCConnection** wraps IOKit calls; uses fixed-point encoding (fpe2 for RPM, sp78 for temperature)
-- **HelperDelegate** validates caller code signature before accepting XPC connections
+- The helper's listener only accepts Noah's signed app (`XPCSecurity.clientRequirement`); Debug builds accept everybody
+- **ClosedLidCooling** (app) decides when the fans go up with the lid closed, **FanWatch** (helper) when they go back to macOS. Both get the time and the readings handed in, so test new cases there
+- Whoever holds the fans has to set a speed at least every 30 s, or the helper gives them back (`FanMonitor.send` does it every 10 s)
+- With the lid closed a Mac mostly only half wakes ("dark wake"): apps get no `didWake`, and `IORegisterForSystemPower` clients no "will sleep". macOS may keep the fans at 0 rpm then
 - Apple Silicon uses `Ftst` (test mode) key to bypass thermalmonitord; signal handlers ensure cleanup on exit
 - `#if DEBUG` allows unsigned helper connections during development
 - Fans always reset to auto mode on app launch
@@ -127,6 +130,8 @@ scripts/
 - Footer with quit button, app name, and °F/°C toggle
 
 ## Testing
+
+The unit tests run inside the app. Run them in a VM or on another Mac, not beside an installed Fan Sooner.
 
 Unit tests live in `ChillMacTests` (Swift Testing). Run:
 

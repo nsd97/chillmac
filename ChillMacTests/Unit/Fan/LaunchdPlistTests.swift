@@ -18,6 +18,8 @@ struct LaunchdPlistTests {
                 == "Contents/Library/HelperTools/com.idevtim.ChillMac.Helper"
         )
         #expect(dict["RunAtLoad"] as? Bool == true)
+        // A helper that dies comes back by itself, and gives the fans back when it starts
+        #expect(dict["KeepAlive"] as? Bool == true)
 
         let mach = try #require(dict["MachServices"] as? [String: Any])
         #expect(mach["com.idevtim.ChillMac.Helper3"] as? Bool == true)

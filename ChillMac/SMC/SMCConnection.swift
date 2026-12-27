@@ -51,7 +51,8 @@ final class SMCConnection {
             input.data8 = SMCSelector.getKeyInfo.rawValue
             var infoOutput = SMCParamStruct()
             let result = callSMC(&input, output: &infoOutput)
-            guard result == kIOReturnSuccess else {
+            // The chip says "no such key" in its own result. The call itself still succeeds.
+            guard result == kIOReturnSuccess, infoOutput.result == 0 else {
                 throw SMCError.keyNotFound(key)
             }
             dataSize = infoOutput.keyInfo.dataSize
@@ -67,7 +68,7 @@ final class SMCConnection {
         guard result == kIOReturnSuccess else {
             throw SMCError.readFailed(result)
         }
-        if output.result == 132 {
+        guard output.result == 0 else {
             throw SMCError.keyNotFound(key)
         }
         // Preserve the data size for callers that need it
@@ -100,6 +101,11 @@ final class SMCConnection {
     func readFanTargetSpeed(index: Int) throws -> Double {
         let output = try readKey(SMCKey.fanTargetSpeed(index))
         return decodeFanValue(output)
+    }
+
+    /// The speed macOS wants for fan 0 (0: off). It goes on wanting while an app holds the fans.
+    func readMacOSFanSpeed() throws -> Double {
+        decodeFanValue(try readKey(SMCKey.macOSFanSpeed))
     }
 
     func readFanMode(index: Int) throws -> Bool {
