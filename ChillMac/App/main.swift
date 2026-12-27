@@ -10,8 +10,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let cpuInfo = CpuInfo()
     let helperConnection = HelperConnection()
     let updateChecker = UpdateChecker()
+    /// The unit tests run inside this app. They must not touch the helper, the fans or the login items.
+    private let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if isRunningTests { return }
+        // Two login items, or a second copy, must not end in two apps that both set the fans
+        let started = NSRunningApplication.current.launchDate ?? Date()
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        if others.contains(where: { $0 != .current && ($0.launchDate ?? .distantPast) <= started }) { exit(0) }
+        AppSettings.shared.turnOnLaunchAtLoginOnce()
+
         // Only start FanMonitor at launch — it runs continuously for menu bar + Cool.
         // Detail-panel monitors (CPU, Memory, Battery, System) are unused from the Cool menu path.
         fanMonitor.startMonitoring()
@@ -45,24 +54,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = HelperInstaller.register()
             }
 
-            HelperInstaller.openApprovalSettingsIfNeeded()
-
-            // Brief settle after registration before probing XPC
-            Thread.sleep(forTimeInterval: 0.5)
-            let liveStatus = HelperInstaller.checkHelperStatus()
-            let ready = HelperReadiness.isReady(liveStatus)
-
-            if ready {
-                self.resetFansToAuto()
+            // Ask once for each new helper. Opening at login must not bring System Settings to the front every time.
+            if UserDefaults.standard.string(forKey: "askedForHelper") != kHelperVersion {
+                UserDefaults.standard.set(kHelperVersion, forKey: "askedForHelper")
+                HelperInstaller.openApprovalSettingsIfNeeded()
             }
 
+            DispatchQueue.main.async { self.fanMonitor.helper = self.helperConnection }
+
+            // Only advertise helper control when XPC actually answers. That can take a while: macOS may first
+            // ask the user to allow the helper in System Settings. Looks less and less often, and never opens anything.
+            var pause = 0.0
+            repeat {
+                pause = min(pause + 2, 60)
+                Thread.sleep(forTimeInterval: pause)
+            } while !HelperReadiness.isReady(HelperInstaller.checkHelperStatus())
+
+            self.resetFansToAuto()
             DispatchQueue.main.async {
-                self.fanMonitor.helper = self.helperConnection
-                // Only advertise helper control when XPC actually answers
-                self.fanMonitor.helperReady = ready
-                if ready {
-                    self.fanMonitor.setupSystemObservers()
-                }
+                self.fanMonitor.helperReady = true
+                self.fanMonitor.setupSystemObservers()
             }
         }
     }
@@ -79,6 +90,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if isRunningTests { return }
         // Reset all fans back to auto so they aren't stuck at a fixed speed
         // while the app is closed. Performance mode preference is preserved
         // and will be re-applied on next launch.

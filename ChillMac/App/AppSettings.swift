@@ -42,6 +42,9 @@ final class AppSettings: ObservableObject {
     @AppStorage("forcePerformanceOnBattery") var forcePerformanceOnBattery = false
     @AppStorage("keepFansOnScreenSleep") var keepFansOnScreenSleep = false
     @AppStorage("keepFansClosedOnPower") var keepFansClosedOnPower = false
+    /// In Native: fans up while the lid is closed and the chip is really hot
+    @AppStorage("closedLidCooling") var closedLidCooling = true
+    @AppStorage("launchAtLoginWasSet") private var launchAtLoginWasSet = false
     @AppStorage("showFPS") var showFPS = false
     @AppStorage("showMenuBarTemp") var showMenuBarTemp = true
 
@@ -125,6 +128,19 @@ final class AppSettings: ObservableObject {
         if launchAtLogin != enabled {
             launchAtLogin = enabled
         }
+    }
+
+    /// Opening at login is on by default. Only the first start sees to it, so whoever turns it off, here or in
+    /// System Settings, keeps it off. Not for a copy outside of Applications: macOS would open that one.
+    func turnOnLaunchAtLoginOnce() {
+        guard !launchAtLoginWasSet, Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
+        if !Self.isLaunchAtLoginSet(SMAppService.mainApp.status) { setLaunchAtLogin(true) }
+        launchAtLoginWasSet = Self.isLaunchAtLoginSet(SMAppService.mainApp.status)
+    }
+
+    /// On, or turned off by hand in System Settings (`.requiresApproval`).
+    static func isLaunchAtLoginSet(_ status: SMAppService.Status) -> Bool {
+        status == .enabled || status == .requiresApproval
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

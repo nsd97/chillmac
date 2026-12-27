@@ -6,7 +6,7 @@
 
 A free, open-source macOS menu bar app for monitoring your system and controlling fan speeds. Keep your Mac chilly.
 
-**[Download the latest release](https://github.com/idevtim/chillmac/releases/latest)**
+**[Download the latest release](https://github.com/nsd97/chillmac/releases/latest)**
 
 ## Screenshots
 
@@ -25,19 +25,20 @@ A free, open-source macOS menu bar app for monitoring your system and controllin
 
 - **Fan Control** — Live RPM display in the menu bar with per-fan manual speed sliders
 - **Cool modes** — Native (macOS owns fans) · Max (keeps the case under 41 °C) · Ultra (under 38 °C) · Full (fans at 100%). Max and Ultra follow lap temperature (skin, battery and palm-rest sensors): they cool hard while the case is over the limit, then ease down to the quietest fan speed that holds it there
+- **Fans up when closed and very hot** — In Native, with the lid closed: from 95 °C on average over 20 seconds the fans go to 60%, and up to 100% at 100 °C. Below 85 °C for a minute, or when the lid opens, macOS has them back. One switch in Settings, on by default
 - **CPU Monitor** — Real-time usage graph, top consuming apps, temperature, and uptime
 - **Memory Monitor** — Usage breakdown with donut chart, pressure, swap, and top consumers
 - **Battery Monitor** — Charge gauge, health percentage, cycle count, and temperature
 - **Disk Monitor** — Storage breakdown by category with SSD temperature
 - **Temperature Sensors** — Color-coded readings for CPU, GPU, memory, SSD, battery, and more
-- **Auto-Update** — Checks for new releases from GitHub and notifies you in-app
+- **Auto-Update** — Checks this repo's releases on GitHub and notifies you in-app
 - Apple Silicon and Intel Mac support
 
 ## Install
 
 ### Download (recommended)
 
-1. Grab `Fan Sooner.dmg` from the [latest release](https://github.com/idevtim/chillmac/releases/latest)
+1. Grab `Fan Sooner.dmg` from the [latest release](https://github.com/nsd97/chillmac/releases/latest)
 2. Open the DMG and drag **Fan Sooner** into **Applications** (not Desktop or Downloads)
 3. Launch Fan Sooner — it appears in the menu bar
 4. On first launch, approve it under **System Settings → General → Login Items** (Allow in the Background) so the fan-control helper can run
@@ -53,7 +54,7 @@ The DMG is signed, notarized, and stapled — Gatekeeper will let it through. Fa
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
 ```bash
-git clone https://github.com/idevtim/chillmac.git
+git clone https://github.com/nsd97/chillmac.git
 cd chillmac
 xcodegen generate
 open ChillMac.xcodeproj   # ⌘R for day-to-day UI work
@@ -103,7 +104,7 @@ Menu Bar App (UI + read-only SMC) ──XPC──> Helper Daemon (root, write SM
 - **Main app** (unprivileged) — Reads SMC sensors every 2 seconds and displays a SwiftUI popover with system dashboards.
 - **Helper daemon** (root) — Registered via `SMAppService` from `Contents/Library/LaunchDaemons/…Helper3.plist`, binary at `Contents/Library/HelperTools/`. Handles fan speed/mode writes over XPC. Validates the caller's code signature before accepting connections (relaxed in Debug).
 
-On Apple Silicon, the helper manages SMC test mode to bypass `thermalmonitord` for manual fan control. Signal handlers ensure cleanup if the helper exits unexpectedly. Fans always reset to automatic mode on app launch and quit.
+On Apple Silicon, the helper manages SMC test mode to bypass `thermalmonitord` for manual fan control. The helper gives the fans back to macOS when the app quits, crashes or says nothing for 30 seconds, before the Mac sleeps, and whenever the helper itself starts. If the helper dies, launchd starts it again.
 
 ## Contributing
 
@@ -143,4 +144,4 @@ scripts/            Build and release tooling
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+MIT — see [LICENSE](LICENSE) for details. Fan Sooner is based on [ChillMac](https://github.com/idevtim/chillmac) by Timothy Murphy.

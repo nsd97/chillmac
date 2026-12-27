@@ -5,6 +5,13 @@ class HelperService: NSObject, HelperProtocol {
     private static var hasSetTestMode = false
     private static let logFile = "/tmp/ChillMacHelper.log"
 
+    /// Calls from the app, the timer and the sleep notice come on different threads.
+    private static let lock = NSLock()
+    private static var watch = FanWatch()
+    private static var isLooking = false
+    /// Whether the app at the other end of this connection has set a fan.
+    private var holdsFans = false
+
     private static func log(_ message: String) {
         // File logging disabled — uncomment to re-enable
         // let timestamp = ISO8601DateFormatter().string(from: Date())
@@ -24,6 +31,14 @@ class HelperService: NSObject, HelperProtocol {
 
     func setFanSpeed(fanIndex: Int, rpm: Int, reply: @escaping (Bool, String?) -> Void) {
         HelperService.log("setFanSpeed fan=\(fanIndex) rpm=\(rpm)")
+        defer { HelperService.lookAfterFans() }
+        HelperService.lock.lock()
+        defer { HelperService.lock.unlock() }
+        guard HelperService.watch.take(now: .now) else {
+            reply(false, "Not now: the Mac goes to sleep, or the chip has just refused a speed")
+            return
+        }
+        holdsFans = true
         do {
             let smc = try SMCConnection()
             defer { smc.close() }
@@ -53,58 +68,44 @@ class HelperService: NSObject, HelperProtocol {
             HelperService.log("  writing F\(fanIndex)Tg=\(rpm)")
             try smc.writeFanSpeed(index: fanIndex, rpm: Double(rpm))
 
-            // Read back to verify writes took effect
-            let readBackTarget = (try? smc.readFanTargetSpeed(index: fanIndex)) ?? -1
-            let readBackMode = (try? smc.readFanMode(index: fanIndex)) ?? false
-            let readBackSpeed = (try? smc.readFanSpeed(index: fanIndex)) ?? -1
-            HelperService.log("  readback: target=\(readBackTarget) mode=\(readBackMode ? "manual" : "auto") actual=\(readBackSpeed)")
-            reply(true, nil)
+            let took = HelperService.hasSpeed(smc: smc, fanIndex: fanIndex, rpm: rpm)
+            if !took { HelperService.watch.refused(now: .now) }
+            reply(took, took ? nil : "The fan didn't take the speed")
         } catch {
             HelperService.log("  FAILED: \(error)")
+            HelperService.watch.refused(now: .now)
             reply(false, error.localizedDescription)
         }
     }
 
+    /// Reads back whether the speed arrived. The chip gets a second for it, because a "no" here gives the fans back.
+    private static func hasSpeed(smc: SMCConnection, fanIndex: Int, rpm: Int) -> Bool {
+        for _ in 0..<10 {
+            #if arch(arm64)
+            let isHeld = (try? smc.readFanMode(index: fanIndex)) == true
+            #else
+            let isHeld = true
+            #endif
+            if isHeld, let target = try? smc.readFanTargetSpeed(index: fanIndex), abs(target - Double(rpm)) < 100 {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return false
+    }
+
+    /// Gives back all fans, whichever one is named: macOS runs them together.
     func setFanMode(fanIndex: Int, isAuto: Bool, reply: @escaping (Bool, String?) -> Void) {
         HelperService.log("setFanMode fan=\(fanIndex) auto=\(isAuto)")
-        do {
-            let smc = try SMCConnection()
-            defer { smc.close() }
-
-            if isAuto {
-                #if arch(arm64)
-                try smc.writeFanModeKey(index: fanIndex, forced: false)
-                let fanCount = try smc.readFanCount()
-                var anyManual = false
-                for i in 0..<fanCount {
-                    if i != fanIndex, let mode = try? smc.readFanMode(index: i), mode {
-                        anyManual = true
-                        break
-                    }
-                }
-                if !anyManual {
-                    try smc.writeTestMode(enabled: false)
-                    HelperService.hasSetTestMode = false
-                    HelperService.log("  cleared test mode (all fans auto)")
-                }
-                #else
-                try smc.writeForceMode(fanIndex: fanIndex, forced: false)
-                #endif
-            } else {
-                #if arch(arm64)
-                try enableTestModeIfNeeded(smc: smc)
-                try smc.writeFanModeKey(index: fanIndex, forced: true)
-                #else
-                try smc.writeForceMode(fanIndex: fanIndex, forced: true)
-                #endif
-            }
-
-            HelperService.log("  success")
-            reply(true, nil)
-        } catch {
-            HelperService.log("  FAILED: \(error)")
-            reply(false, error.localizedDescription)
+        guard isAuto else {
+            // A fan that's held without a speed would stay at its old one, even at 0
+            reply(false, "Set a speed instead")
+            return
         }
+        HelperService.lock.withLock { HelperService.watch.appGivesBack() }
+        HelperService.lookAfterFans()
+        let isBack = HelperService.lock.withLock { HelperService.watch.macOSHasFans }
+        reply(isBack, isBack ? nil : "Not back yet, the helper goes on trying")
     }
 
     func getVersion(reply: @escaping (String) -> Void) {
@@ -204,20 +205,72 @@ class HelperService: NSObject, HelperProtocol {
     }
     #endif
 
-    static func cleanupOnExit() {
-        #if arch(arm64)
-        if hasSetTestMode {
-            log("cleanup: resetting fans to auto")
-            if let smc = try? SMCConnection() {
-                try? smc.writeTestMode(enabled: false)
-                if let fanCount = try? smc.readFanCount() {
-                    for i in 0..<fanCount {
-                        try? smc.writeFanModeKey(index: i, forced: false)
-                    }
-                }
-                smc.close()
+    // MARK: - Giving the fans back
+
+    /// The app quit, crashed or closed the connection.
+    func appLeft() {
+        HelperService.lock.withLock {
+            if holdsFans { HelperService.watch.appLeft() }
+        }
+        HelperService.lookAfterFans()
+    }
+
+    /// Gives the fans back when it's time, and looks again every 5 s until macOS has them.
+    static func lookAfterFans() {
+        lock.withLock {
+            if watch.mustGiveBack(now: .now) { giveBack() }
+            guard !watch.macOSHasFans, !isLooking else { return }
+            isLooking = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                lock.withLock { isLooking = false }
+                lookAfterFans()
             }
         }
+    }
+
+    /// Gives the fans back before the Mac sleeps.
+    ///
+    /// Not with IORegisterForSystemPower: when a Mac with its lid closed was only half awake ("dark wake") and
+    /// sleeps again, the kernel doesn't tell those clients. It does tell these, and macOS waits for the answer.
+    static func watchForSleep() {
+        var created: IOPMConnection?
+        let result = IOPMConnectionCreate("Fan Sooner Helper" as CFString, FanWatch.cpuCapability, &created)
+        guard result == kIOReturnSuccess, let created else {
+            NSLog("HelperService: no sleep notice from macOS (%d)", result)
+            return
+        }
+        _ = IOPMConnectionSetNotification(created, nil) { _, connection, token, capabilities in
+            HelperService.lock.withLock { HelperService.watch.powerChanged(capabilities: capabilities, now: .now) }
+            HelperService.lookAfterFans()
+            _ = IOPMConnectionAcknowledgeEvent(connection, token)
+        }
+        IOPMConnectionSetDispatchQueue(created, .main)
+    }
+
+    static func cleanupOnExit() {
+        lock.withLock {
+            if !watch.macOSHasFans { giveBack() }
+        }
+    }
+
+    /// Needs `lock`. If a fan doesn't go back, `lookAfterFans` tries again.
+    private static func giveBack() {
+        guard let smc = try? SMCConnection() else { return }
+        defer { smc.close() }
+        guard let fanCount = try? smc.readFanCount() else { return }
+        var allBack = true
+        #if arch(arm64)
+        try? smc.writeTestMode(enabled: false)
+        hasSetTestMode = false
         #endif
+        for i in 0..<fanCount {
+            #if arch(arm64)
+            try? smc.writeFanModeKey(index: i, forced: false)
+            if (try? smc.readFanMode(index: i)) != false { allBack = false }
+            #else
+            do { try smc.writeForceMode(fanIndex: i, forced: false) } catch { allBack = false }
+            #endif
+        }
+        if allBack { watch.gaveBack() }
     }
 }

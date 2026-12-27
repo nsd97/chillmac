@@ -76,6 +76,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.idevtim.ChillMac.Helper
         PRODUCT_NAME: com.idevtim.ChillMac.Helper
         INFOPLIST_FILE: FanControlHelper/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: FanControlHelper/SleepNotice.h
         CODE_SIGN_ENTITLEMENTS: FanControlHelper/Helper.entitlements
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Automatic

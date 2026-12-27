@@ -8,7 +8,10 @@ class HelperDelegate: NSObject, NSXPCListenerDelegate {
         NSLog("HelperDelegate: incoming XPC connection from pid %d", newConnection.processIdentifier)
 
         newConnection.exportedInterface = NSXPCInterface(with: HelperProtocol.self)
-        newConnection.exportedObject = HelperService()
+        let service = HelperService()
+        newConnection.exportedObject = service
+        // Also when the app crashes
+        newConnection.invalidationHandler = { service.appLeft() }
         newConnection.resume()
 
         NSLog("HelperDelegate: accepted connection")

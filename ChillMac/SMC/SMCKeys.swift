@@ -9,6 +9,9 @@ enum SMCKey {
     static func fanTargetSpeed(_ index: Int) -> String { "F\(index)Tg" }
     static func fanMode(_ index: Int) -> String        { "F\(index)Md" }
 
+    /// Undocumented. On an M2 Max it's the target of fan 0 whenever macOS has the fans.
+    static let macOSFanSpeed = "voF0"
+
     /// Bitmask: one bit per fan, 1 = forced mode
     static let forceMode = "FS! "
 

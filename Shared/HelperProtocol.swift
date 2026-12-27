@@ -1,7 +1,7 @@
 import Foundation
 
 let kHelperMachServiceName = "com.idevtim.ChillMac.Helper3"
-let kHelperVersion = "1.3.0"
+let kHelperVersion = "1.4.0"
 
 @objc protocol HelperProtocol {
     func setFanSpeed(fanIndex: Int, rpm: Int, reply: @escaping (Bool, String?) -> Void)
