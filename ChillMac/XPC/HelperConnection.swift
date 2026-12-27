@@ -1,6 +1,6 @@
 import Foundation
 
-final class HelperConnection {
+class HelperConnection {
     private var connection: NSXPCConnection?
 
     func connect(completionOnError: ((Bool, String?) -> Void)? = nil) -> HelperProtocol? {

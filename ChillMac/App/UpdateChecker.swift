@@ -10,7 +10,7 @@ class UpdateChecker: ObservableObject {
 
     private var timer: Timer?
     private static let checkInterval: TimeInterval = 6 * 3600
-    private static let apiURL = URL(string: "https://api.github.com/repos/nsd97/chillmac/releases/latest")!
+    static let apiURL = URL(string: "https://api.github.com/repos/nsd97/chillmac/releases/latest")!
 
     var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"

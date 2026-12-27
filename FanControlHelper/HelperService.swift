@@ -35,7 +35,7 @@ class HelperService: NSObject, HelperProtocol {
         HelperService.lock.lock()
         defer { HelperService.lock.unlock() }
         guard HelperService.watch.take(now: .now) else {
-            reply(false, "The Mac is going to sleep")
+            reply(false, "Not now: the Mac goes to sleep, or the chip has just refused a speed")
             return
         }
         holdsFans = true
@@ -68,74 +68,44 @@ class HelperService: NSObject, HelperProtocol {
             HelperService.log("  writing F\(fanIndex)Tg=\(rpm)")
             try smc.writeFanSpeed(index: fanIndex, rpm: Double(rpm))
 
-            // Read back to verify writes took effect
-            let readBackTarget = (try? smc.readFanTargetSpeed(index: fanIndex)) ?? -1
-            let readBackMode = (try? smc.readFanMode(index: fanIndex)) ?? false
-            let readBackSpeed = (try? smc.readFanSpeed(index: fanIndex)) ?? -1
-            HelperService.log("  readback: target=\(readBackTarget) mode=\(readBackMode ? "manual" : "auto") actual=\(readBackSpeed)")
-            #if arch(arm64)
-            let took = readBackMode && abs(readBackTarget - Double(rpm)) < 100
-            #else
-            let took = abs(readBackTarget - Double(rpm)) < 100
-            #endif
+            let took = HelperService.hasSpeed(smc: smc, fanIndex: fanIndex, rpm: rpm)
+            if !took { HelperService.watch.refused(now: .now) }
             reply(took, took ? nil : "The fan didn't take the speed")
         } catch {
             HelperService.log("  FAILED: \(error)")
+            HelperService.watch.refused(now: .now)
             reply(false, error.localizedDescription)
         }
     }
 
+    /// Reads back whether the speed arrived. The chip gets a second for it, because a "no" here gives the fans back.
+    private static func hasSpeed(smc: SMCConnection, fanIndex: Int, rpm: Int) -> Bool {
+        for _ in 0..<10 {
+            #if arch(arm64)
+            let isHeld = (try? smc.readFanMode(index: fanIndex)) == true
+            #else
+            let isHeld = true
+            #endif
+            if isHeld, let target = try? smc.readFanTargetSpeed(index: fanIndex), abs(target - Double(rpm)) < 100 {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return false
+    }
+
+    /// Gives back all fans, whichever one is named: macOS runs them together.
     func setFanMode(fanIndex: Int, isAuto: Bool, reply: @escaping (Bool, String?) -> Void) {
         HelperService.log("setFanMode fan=\(fanIndex) auto=\(isAuto)")
-        defer { HelperService.lookAfterFans() }
-        HelperService.lock.lock()
-        defer { HelperService.lock.unlock() }
-        if !isAuto {
-            guard HelperService.watch.take(now: .now) else {
-                reply(false, "The Mac is going to sleep")
-                return
-            }
-            holdsFans = true
+        guard isAuto else {
+            // A fan that's held without a speed would stay at its old one, even at 0
+            reply(false, "Set a speed instead")
+            return
         }
-        do {
-            let smc = try SMCConnection()
-            defer { smc.close() }
-
-            if isAuto {
-                #if arch(arm64)
-                try smc.writeFanModeKey(index: fanIndex, forced: false)
-                let fanCount = try smc.readFanCount()
-                var anyManual = false
-                for i in 0..<fanCount {
-                    if let mode = try? smc.readFanMode(index: i), mode {
-                        anyManual = true
-                        break
-                    }
-                }
-                if !anyManual {
-                    try smc.writeTestMode(enabled: false)
-                    HelperService.hasSetTestMode = false
-                    HelperService.watch.gaveBack()
-                    HelperService.log("  cleared test mode (all fans auto)")
-                }
-                #else
-                try smc.writeForceMode(fanIndex: fanIndex, forced: false)
-                #endif
-            } else {
-                #if arch(arm64)
-                try enableTestModeIfNeeded(smc: smc)
-                try smc.writeFanModeKey(index: fanIndex, forced: true)
-                #else
-                try smc.writeForceMode(fanIndex: fanIndex, forced: true)
-                #endif
-            }
-
-            HelperService.log("  success")
-            reply(true, nil)
-        } catch {
-            HelperService.log("  FAILED: \(error)")
-            reply(false, error.localizedDescription)
-        }
+        HelperService.lock.withLock { HelperService.watch.appGivesBack() }
+        HelperService.lookAfterFans()
+        let isBack = HelperService.lock.withLock { HelperService.watch.macOSHasFans }
+        reply(isBack, isBack ? nil : "Not back yet, the helper goes on trying")
     }
 
     func getVersion(reply: @escaping (String) -> Void) {
@@ -264,16 +234,13 @@ class HelperService: NSObject, HelperProtocol {
     /// sleeps again, the kernel doesn't tell those clients. It does tell these, and macOS waits for the answer.
     static func watchForSleep() {
         var created: IOPMConnection?
-        let result = IOPMConnectionCreate("Fan Sooner Helper" as CFString, kIOPMCapabilityCPU, &created)
+        let result = IOPMConnectionCreate("Fan Sooner Helper" as CFString, FanWatch.cpuCapability, &created)
         guard result == kIOReturnSuccess, let created else {
             NSLog("HelperService: no sleep notice from macOS (%d)", result)
             return
         }
         _ = IOPMConnectionSetNotification(created, nil) { _, connection, token, capabilities in
-            let sleeps = capabilities & kIOPMCapabilityCPU == 0
-            HelperService.lock.withLock {
-                if sleeps { HelperService.watch.willSleep(now: .now) } else { HelperService.watch.didWake() }
-            }
+            HelperService.lock.withLock { HelperService.watch.powerChanged(capabilities: capabilities, now: .now) }
             HelperService.lookAfterFans()
             _ = IOPMConnectionAcknowledgeEvent(connection, token)
         }

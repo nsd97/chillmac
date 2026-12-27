@@ -8,8 +8,6 @@
 typedef const struct __IOPMConnection *IOPMConnection;
 typedef void (*IOPMEventHandlerType)(void *param, IOPMConnection connection, uint32_t token, uint32_t capabilities);
 
-static const uint32_t kIOPMCapabilityCPU = 0x1;
-
 IOReturn IOPMConnectionCreate(CFStringRef myName, uint32_t interests, IOPMConnection *newConnection);
 IOReturn IOPMConnectionSetNotification(IOPMConnection myConnection, void *param, IOPMEventHandlerType handler);
 void IOPMConnectionSetDispatchQueue(IOPMConnection myConnection, dispatch_queue_t myQueue);

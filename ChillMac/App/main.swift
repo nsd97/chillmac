@@ -63,9 +63,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self.fanMonitor.helper = self.helperConnection }
 
             // Only advertise helper control when XPC actually answers. That can take a while: macOS may first
-            // ask the user to allow the helper in System Settings.
+            // ask the user to allow the helper in System Settings. Looks less and less often, and never opens anything.
+            var pause = 0.0
             repeat {
-                Thread.sleep(forTimeInterval: 2)
+                pause = min(pause + 2, 60)
+                Thread.sleep(forTimeInterval: pause)
             } while !HelperReadiness.isReady(HelperInstaller.checkHelperStatus())
 
             self.resetFansToAuto()

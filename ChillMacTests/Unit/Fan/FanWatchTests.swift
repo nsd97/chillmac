@@ -67,13 +67,14 @@ struct FanWatchTests {
     @Test("before sleep: back to macOS, and nobody takes the fans until the Mac wakes")
     func sleep() {
         var watch = holding()
-        watch.willSleep(now: start + .seconds(1))
+        watch.powerChanged(capabilities: 0, now: start + .seconds(1))
         #expect(watch.mustGiveBack(now: start + .seconds(1)))
         watch.gaveBack()
         let whileGoingToSleep = watch.take(now: start + .seconds(2))
         #expect(!whileGoingToSleep)
         #expect(watch.macOSHasFans)
-        watch.didWake()
+        watch.powerChanged(capabilities: FanWatch.cpuCapability, now: start + .seconds(3))
+        #expect(!watch.mustGiveBack(now: start + .seconds(3)))
         let afterWaking = watch.take(now: start + .seconds(3))
         #expect(afterWaking)
     }
@@ -81,12 +82,28 @@ struct FanWatchTests {
     @Test("sleep called off, or no word of the wake: the app can go on after 30 s")
     func sleepCalledOff() {
         var watch = holding()
-        watch.willSleep(now: start)
+        watch.powerChanged(capabilities: 0, now: start)
         watch.gaveBack()
         let tooEarly = watch.take(now: start + .seconds(29))
         #expect(!tooEarly)
         let afterThirtySeconds = watch.take(now: start + .seconds(30))
         #expect(afterThirtySeconds)
+    }
+
+    @Test("the chip refuses a speed: back at once, and no new try for a minute")
+    func speedRefused() {
+        var watch = holding()
+        watch.refused(now: start)
+        #expect(watch.mustGiveBack(now: start))
+        // The app keeps asking every 2 s. That's no sign of life, also not for the other fan.
+        for seconds in stride(from: 0, to: 60, by: 2) {
+            let tooEarly = watch.take(now: start + .seconds(seconds))
+            #expect(!tooEarly)
+            #expect(watch.mustGiveBack(now: start + .seconds(seconds)))
+        }
+        watch.gaveBack()
+        let afterThePause = watch.take(now: start + .seconds(60))
+        #expect(afterThePause)
     }
 
     @Test("slept without a notice: the time asleep counts as silence")
@@ -107,6 +124,13 @@ struct XPCSecurityTests {
         let code = try #require(calculator)
         #expect(SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess)
         #expect(SecStaticCodeCheckValidity(code, [], try #require(requirement)) == errSecCSReqFailed)
+    }
+
+    @Test("it names Noah's team, this app and Apple's marks for Developer ID")
+    func names() {
+        for part in ["\"G73HRYY9K6\"", "\"com.idevtim.ChillMac\"", "100.6.2.6] exists", "100.6.1.13] exists"] {
+            #expect(XPCSecurity.clientRequirement.contains(part))
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 
 A free, open-source macOS menu bar app for monitoring your system and controlling fan speeds. Keep your Mac chilly.
 
-**[Download the latest release](https://github.com/idevtim/chillmac/releases/latest)**
+**[Download the latest release](https://github.com/nsd97/chillmac/releases/latest)**
 
 ## Screenshots
 
@@ -38,7 +38,7 @@ A free, open-source macOS menu bar app for monitoring your system and controllin
 
 ### Download (recommended)
 
-1. Grab `Fan Sooner.dmg` from the [latest release](https://github.com/idevtim/chillmac/releases/latest)
+1. Grab `Fan Sooner.dmg` from the [latest release](https://github.com/nsd97/chillmac/releases/latest)
 2. Open the DMG and drag **Fan Sooner** into **Applications** (not Desktop or Downloads)
 3. Launch Fan Sooner — it appears in the menu bar
 4. On first launch, approve it under **System Settings → General → Login Items** (Allow in the Background) so the fan-control helper can run
@@ -54,7 +54,7 @@ The DMG is signed, notarized, and stapled — Gatekeeper will let it through. Fa
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
 ```bash
-git clone https://github.com/idevtim/chillmac.git
+git clone https://github.com/nsd97/chillmac.git
 cd chillmac
 xcodegen generate
 open ChillMac.xcodeproj   # ⌘R for day-to-day UI work
@@ -144,4 +144,4 @@ scripts/            Build and release tooling
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+MIT — see [LICENSE](LICENSE) for details. Fan Sooner is based on [ChillMac](https://github.com/idevtim/chillmac) by Timothy Murphy.

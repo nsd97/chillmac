@@ -90,7 +90,10 @@ final class FanMonitor: ObservableObject {
     private var holdFan: Double?
     /// Track the last RPM we actually sent to each fan for gradual ramping
     private var lastSentRPM: [Int: Double] = [:]
-    private var lastSentAt: [Int: Date] = [:]
+    private var lastSentAt: [Int: ContinuousClock.Instant] = [:]
+    static let signOfLife = Duration.seconds(10)
+    /// The helper said no, or nothing, when macOS should have got the fans. Asked again with the next poll.
+    private var stillToGiveBack = false
 
     /// Fans up while the lid is closed and the chip is really hot, in Native
     private var closedLid = ClosedLidCooling()
@@ -227,7 +230,7 @@ final class FanMonitor: ObservableObject {
         }
 
         for i in 0..<fanCount {
-            helper.setFanMode(fanIndex: i, isAuto: true) { _, _ in }
+            giveBack(i, helper: helper)
         }
 
         wasPerformanceModeActive = false
@@ -331,7 +334,7 @@ final class FanMonitor: ObservableObject {
         pollInFlight = true
         let menuVisible = isMenuVisible
         let performanceMode = AppSettings.shared.performanceMode
-        let closedLidCooling = AppSettings.shared.closedLidCooling && !performanceMode
+        let lidClosed = Self.closedLidCounts(switchOn: AppSettings.shared.closedLidCooling, performanceMode: performanceMode)
         let helperReadySnapshot = helperReady
         let manualOverridesSnapshot = manualOverrides
         let targetOverridesSnapshot = targetOverrides
@@ -345,7 +348,6 @@ final class FanMonitor: ObservableObject {
             guard let self else { return }
             var updatedFans: [FanInfo]?
             var pollError: String?
-            let lidClosed = closedLidCooling && Lid.isClosed
 
             // Read fans
             do {
@@ -529,13 +531,20 @@ final class FanMonitor: ObservableObject {
 
     // MARK: - Fans Up With the Lid Closed
 
+    /// The lid is closed, and that matters: the switch is on and the mode is Native.
+    static func closedLidCounts(switchOn: Bool, performanceMode: Bool) -> Bool {
+        switchOn && !performanceMode && Lid.isClosed
+    }
+
     /// Doesn't look at `systemAsleep` or `performanceSuspended`: with the lid closed macOS mostly doesn't say
     /// "did wake" or "screen woke", so they would stay set all night.
-    private func applyClosedLidCooling(lidClosed: Bool, hottest: Double?, macOSLevel: Double) {
+    func applyClosedLidCooling(
+        lidClosed: Bool, hottest: Double?, macOSLevel: Double, now: ContinuousClock.Instant = .now
+    ) {
         guard let helper, helperReady else { return }
         let hadFans = closedLid.level != nil
-        guard let level = closedLid.step(lidClosed: lidClosed, hottest: hottest, now: .now) else {
-            if hadFans { handFansToAuto(helper: helper) }
+        guard let level = closedLid.step(lidClosed: lidClosed, hottest: hottest, now: now) else {
+            if hadFans || (stillToGiveBack && !coolingEngaged) { handFansToAuto(helper: helper) }
             return
         }
         if performanceCurvePercent != level * 100 { performanceCurvePercent = level * 100 }
@@ -543,18 +552,18 @@ final class FanMonitor: ObservableObject {
             let rpm = ClosedLidCooling.rpm(
                 level: level, macOSLevel: macOSLevel, minRPM: fan.minRPM, maxRPM: fan.maxRPM
             )
-            send(rpm, to: fan, helper: helper)
+            send(rpm, to: fan, helper: helper, now: now)
         }
     }
 
     /// Sends a speed if it's new, if the chip doesn't have the last one (macOS or the helper took the fan back),
     /// and every 10 s as a sign of life: after 30 s without one the helper gives the fans back.
-    private func send(_ rpm: Int, to fan: FanInfo, helper: HelperConnection) {
+    private func send(_ rpm: Int, to fan: FanInfo, helper: HelperConnection, now: ContinuousClock.Instant = .now) {
+        stillToGiveBack = false
         let target = targetOverrides[fan.id] ?? -1
         let chipHasIt = manualOverrides[fan.id] == true && fan.isManualMode && abs(fan.targetRPM - target) < 100
-        let now = Date()
-        guard Double(rpm) != target || !chipHasIt || now.timeIntervalSince(lastSentAt[fan.id] ?? .distantPast) >= 10
-        else { return }
+        let isDue = lastSentAt[fan.id].map { now - $0 >= Self.signOfLife } ?? true
+        guard Double(rpm) != target || !chipHasIt || isDue else { return }
         lastSentAt[fan.id] = now
 
         let fanId = fan.id
@@ -682,9 +691,16 @@ final class FanMonitor: ObservableObject {
         }
     }
 
+    private func giveBack(_ fanId: Int, helper: HelperConnection) {
+        helper.setFanMode(fanIndex: fanId, isAuto: true) { [weak self] ok, _ in
+            if !ok { DispatchQueue.main.async { self?.stillToGiveBack = true } }
+        }
+    }
+
     private func handFansToAuto(helper: HelperConnection) {
+        stillToGiveBack = false
         for fan in fans {
-            helper.setFanMode(fanIndex: fan.id, isAuto: true) { _, _ in }
+            giveBack(fan.id, helper: helper)
         }
         manualOverrides.removeAll()
         targetOverrides.removeAll()

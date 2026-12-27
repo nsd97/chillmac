@@ -61,12 +61,15 @@ struct ClosedLidCooling {
 }
 
 enum Lid {
-    /// A Mac without a lid doesn't have this value, so it counts as open.
-    static var isClosed: Bool {
+    /// What macOS says: true is closed. Unit tests put their own in here.
+    static var state: () -> Bool? = {
         let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        guard root != IO_OBJECT_NULL else { return false }
+        guard root != IO_OBJECT_NULL else { return nil }
         defer { IOObjectRelease(root) }
         let state = IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)
-        return state?.takeRetainedValue() as? Bool ?? false
+        return state?.takeRetainedValue() as? Bool
     }
+
+    /// A Mac without a lid doesn't have the value, so it counts as open.
+    static var isClosed: Bool { state() ?? false }
 }
