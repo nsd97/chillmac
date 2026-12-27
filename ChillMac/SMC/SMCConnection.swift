@@ -1,7 +1,7 @@
 import Foundation
 import IOKit
 
-final class SMCConnection {
+class SMCConnection {
     private var connection: io_connect_t = 0
     private var isOpen = false
     /// Cache key info (dataSize) per fourCharCode — avoids redundant getKeyInfo IOKit calls
@@ -24,6 +24,9 @@ final class SMCConnection {
         }
         isOpen = true
     }
+
+    /// Without a chip, for unit tests: they override `readKey`, which all other reads go through.
+    init(withoutChip: Void) {}
 
     deinit {
         close()

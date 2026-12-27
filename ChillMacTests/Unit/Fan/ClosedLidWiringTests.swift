@@ -90,6 +90,40 @@ struct ClosedLidWiringTests {
         #expect(!FanMonitor.closedLidCounts(switchOn: true, performanceMode: false))
     }
 
+    /// Two fans, and the hottest spot at 97 °C. Every other key is missing.
+    private final class HotChip: SMCConnection {
+        override func readKey(_ key: String) throws -> SMCParamStruct {
+            var answer = SMCParamStruct()
+            answer.keyInfo.dataSize = 4
+            if key == SMCKey.fanCount {
+                answer.bytes.0 = 2
+            } else if key == "TCMz" {
+                let celsius = encodeFloat32(97)
+                (answer.bytes.0, answer.bytes.1, answer.bytes.2, answer.bytes.3) = (celsius[0], celsius[1], celsius[2], celsius[3])
+            } else {
+                throw SMCError.keyNotFound(key)
+            }
+            return answer
+        }
+    }
+
+    @Test("a poll passes the lid and the hottest spot on", arguments: [true, false])
+    func poll(lidClosed: Bool) async throws {
+        let real = Lid.state
+        defer { Lid.state = real }
+        Lid.state = { lidClosed }
+        monitor.smc = HotChip(withoutChip: ())
+        monitor.fans = []
+        monitor.poll()
+        // It reads on its own queue and comes back to the main one. The hottest spot is published in between.
+        for _ in 0..<200 where monitor.peakTemperature == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(abs(monitor.peakTemperature - 97) < 0.01)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        #expect(monitor.closedLid.isWatchingClosely == lidClosed)
+        // Only with the lid closed the fans are read for the records
+        #expect(monitor.fans.count == (lidClosed ? 2 : 0))
+    }
+
     @Test("the update check asks for this repo's releases, not the original's")
     func updateAddress() {
         #expect(UpdateChecker.apiURL.path == "/repos/nsd97/chillmac/releases/latest")

@@ -6,8 +6,9 @@ struct FanWatch {
     static let longestSilence = Duration.seconds(30)
     /// After "the Mac goes to sleep", in case the sleep is called off. Waking ends the pause at once.
     static let sleepPause = Duration.seconds(30)
-    /// After the chip didn't take a speed, so that the fans don't jump back and forth.
-    static let refusedPause = Duration.seconds(60)
+    /// After the chip didn't take a speed, so that the fans don't jump back and forth. Not longer: in the recorded
+    /// nights the fans would have come up only 42 to 82 s before macOS's emergency sleep.
+    static let refusedPause = Duration.seconds(10)
     /// macOS says what the Mac can do at the moment. Without this one it sleeps.
     static let cpuCapability: UInt32 = 1
 

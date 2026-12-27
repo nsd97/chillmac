@@ -41,7 +41,7 @@ final class FanMonitor: ObservableObject {
         didSet { updatePollInterval() }
     }
 
-    private var smc: SMCConnection?
+    var smc: SMCConnection?
     private var timer: Timer?
     private var discoveredSensors: [String: TemperatureSensor] = [:]
     /// After initial discovery, only poll keys that have been found at least once
@@ -96,7 +96,7 @@ final class FanMonitor: ObservableObject {
     private var stillToGiveBack = false
 
     /// Fans up while the lid is closed and the chip is really hot, in Native
-    private var closedLid = ClosedLidCooling()
+    private(set) var closedLid = ClosedLidCooling()
     /// The last speed macOS wanted, as a part of the top speed. Used only on `smcQueue`.
     private var macOSLevel = 0.0
 
@@ -329,7 +329,7 @@ final class FanMonitor: ObservableObject {
         DistributedNotificationCenter.default().removeObserver(self)
     }
 
-    private func poll() {
+    func poll() {
         guard let smc = smc, !pollInFlight else { return }
         pollInFlight = true
         let menuVisible = isMenuVisible

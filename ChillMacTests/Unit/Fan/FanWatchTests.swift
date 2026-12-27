@@ -90,19 +90,19 @@ struct FanWatchTests {
         #expect(afterThirtySeconds)
     }
 
-    @Test("the chip refuses a speed: back at once, and no new try for a minute")
+    @Test("the chip refuses a speed: back at once, and the next try after 10 s")
     func speedRefused() {
         var watch = holding()
         watch.refused(now: start)
         #expect(watch.mustGiveBack(now: start))
         // The app keeps asking every 2 s. That's no sign of life, also not for the other fan.
-        for seconds in stride(from: 0, to: 60, by: 2) {
+        for seconds in stride(from: 0, to: 10, by: 2) {
             let tooEarly = watch.take(now: start + .seconds(seconds))
             #expect(!tooEarly)
             #expect(watch.mustGiveBack(now: start + .seconds(seconds)))
         }
         watch.gaveBack()
-        let afterThePause = watch.take(now: start + .seconds(60))
+        let afterThePause = watch.take(now: start + .seconds(10))
         #expect(afterThePause)
     }
 
@@ -123,7 +123,7 @@ struct XPCSecurityTests {
         #expect(SecStaticCodeCreateWithPath(url, [], &calculator) == errSecSuccess)
         let code = try #require(calculator)
         #expect(SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess)
-        #expect(SecStaticCodeCheckValidity(code, [], try #require(requirement)) == errSecCSReqFailed)
+        #expect(SecStaticCodeCheckValidity(code, [], requirement) == errSecCSReqFailed)
     }
 
     @Test("it names Noah's team, this app and Apple's marks for Developer ID")
