@@ -97,6 +97,7 @@ final class FanMonitor: ObservableObject {
 
     /// Fans up while the lid is closed and the chip is really hot, in every mode
     private(set) var closedLid = ClosedLidCooling()
+    private var lidHadFansAt: ContinuousClock.Instant?
     /// The last speed macOS wanted, as a part of the top speed. Used only on `smcQueue`.
     private var macOSLevel = 0.0
 
@@ -547,10 +548,11 @@ final class FanMonitor: ObservableObject {
         lidClosed: Bool, hottest: Double?, macOSLevel: Double, batterySaverShouldSuppress: Bool = false,
         now: ContinuousClock.Instant = .now
     ) {
-        var speeds = coolSpeeds(batterySaverShouldSuppress: batterySaverShouldSuppress)
+        var speeds = coolSpeeds(batterySaverShouldSuppress: batterySaverShouldSuppress, at: now)
         guard let helper, helperReady else { return }
         let hadFans = closedLid.level != nil
         if let level = closedLid.step(lidClosed: lidClosed, hottest: hottest, now: now) {
+            lidHadFansAt = now
             let percent = max(level * 100, speeds.isEmpty ? 0 : performanceCurvePercent)
             if performanceCurvePercent != percent { performanceCurvePercent = percent }
             for fan in fans {
@@ -596,7 +598,7 @@ final class FanMonitor: ObservableObject {
     // MARK: - Performance Mode Fan Curve
 
     /// The speed Cool wants for each fan. Empty: it doesn't need them.
-    private func coolSpeeds(batterySaverShouldSuppress: Bool) -> [Int: Int] {
+    private func coolSpeeds(batterySaverShouldSuppress: Bool, at time: ContinuousClock.Instant) -> [Int: Int] {
         // Skip fan commands while system is asleep or performance is suspended (screen lock/sleep)
         guard !systemAsleep, !performanceSuspended else { return [:] }
 
@@ -672,11 +674,13 @@ final class FanMonitor: ObservableObject {
         }
 
         // One smoothed lap temperature drives every fan. The hold starts from the fans' current speed
-        // so taking over from macOS is seamless. Not from the closed lid's speed: the fans would stay loud for
-        // minutes after the lid opens. Serious/critical thermal state → 100% (Apple: "Fans are running at maximum speed"), still slew-limited below.
+        // so taking over from macOS is seamless. Not from the closed lid's speed, also not while they still slow
+        // down from it: they would stay loud for minutes. Serious/critical thermal state → 100%
+        // (Apple: "Fans are running at maximum speed"), still slew-limited below.
         let smoothed = smoothedLap.map { $0 + PerformanceCurve.smoothing * (lap - $0) } ?? lap
         smoothedLap = smoothed
-        let currentLevel = closedLid.level != nil ? 0
+        let lidHadFans = lidHadFansAt.map { time - $0 < .seconds(10) } ?? false
+        let currentLevel = lidHadFans ? 0
             : fans.map { min(max(($0.currentRPM - $0.minRPM) / ($0.maxRPM - $0.minRPM), 0), 1) }.max() ?? 0
         let control = PerformanceCurve.step(hold: holdFan ?? currentLevel, lapCelsius: smoothed, intent: intent)
         holdFan = control.hold

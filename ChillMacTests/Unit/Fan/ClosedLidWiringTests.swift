@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import ChillMac
 
@@ -151,6 +151,27 @@ struct ClosedLidWiringTests {
             _ = await run(from: 22, to: 30, celsius: 100, clock: clock)
             #expect(monitor.coolingEngaged)
             let after = await run(from: 32, to: 140, celsius: 70, lidClosed: false, clock: clock)
+            let last = try #require(after.last { $0.hasPrefix("fan 0") }.flatMap { Int($0.dropFirst(7)) })
+            #expect(last < 2000)
+        }
+    }
+
+    @Test("the screen is off and Cool pauses: the closed lid still works, and the fans don't stay loud afterwards")
+    func screenOff() async throws {
+        try await inMode(.ultra) {
+            let clock = ContinuousClock.now
+            let macOS = NSWorkspace.shared.notificationCenter
+            monitor.setupSystemObservers()
+            monitor.lapTemperature = 37.6
+            macOS.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+            #expect(await run(from: 0, to: 18, celsius: 95, clock: clock).isEmpty)
+            #expect(await run(from: 20, to: 20, celsius: 95, clock: clock) == ["fan 0: 3800", "fan 1: 4100"])
+
+            // The lid opens before the screen is on. Then Cool goes on, with the fans still fast
+            #expect(await run(from: 22, to: 22, celsius: 95, lidClosed: false, clock: clock) == ["fan 0: macOS", "fan 1: macOS"])
+            showFans(held: false, speeds: [5100, 5500])
+            macOS.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+            let after = await run(from: 24, to: 100, celsius: 70, lidClosed: false, clock: clock)
             let last = try #require(after.last { $0.hasPrefix("fan 0") }.flatMap { Int($0.dropFirst(7)) })
             #expect(last < 2000)
         }
