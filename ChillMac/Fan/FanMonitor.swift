@@ -95,8 +95,9 @@ final class FanMonitor: ObservableObject {
     /// The helper said no, or nothing, when macOS should have got the fans. Asked again with the next poll.
     private var stillToGiveBack = false
 
-    /// Fans up while the lid is closed and the chip is really hot, in Native
+    /// Fans up while the lid is closed and the chip is really hot, in every mode
     private(set) var closedLid = ClosedLidCooling()
+    private var lidHadFansAt: ContinuousClock.Instant?
     /// The last speed macOS wanted, as a part of the top speed. Used only on `smcQueue`.
     private var macOSLevel = 0.0
 
@@ -334,7 +335,7 @@ final class FanMonitor: ObservableObject {
         pollInFlight = true
         let menuVisible = isMenuVisible
         let performanceMode = AppSettings.shared.performanceMode
-        let lidClosed = Self.closedLidCounts(switchOn: AppSettings.shared.closedLidCooling, performanceMode: performanceMode)
+        let lidClosed = Self.closedLidCounts(switchOn: AppSettings.shared.closedLidCooling)
         let helperReadySnapshot = helperReady
         let manualOverridesSnapshot = manualOverrides
         let targetOverridesSnapshot = targetOverrides
@@ -521,8 +522,10 @@ final class FanMonitor: ObservableObject {
                 // Defer curve/UI publishes to the next turn so they don't land mid-body
                 // while SwiftUI is still applying the fan/sensor updates above.
                 DispatchQueue.main.async {
-                    self.applyClosedLidCooling(lidClosed: lidClosed, hottest: hottestNow, macOSLevel: macOSLevel)
-                    self.applyPerformanceCurve(batterySaverShouldSuppress: batterySaverShouldSuppress)
+                    self.steerFans(
+                        lidClosed: lidClosed, hottest: hottestNow, macOSLevel: macOSLevel,
+                        batterySaverShouldSuppress: batterySaverShouldSuppress
+                    )
                     self.updatePollInterval()
                 }
             }
@@ -531,28 +534,38 @@ final class FanMonitor: ObservableObject {
 
     // MARK: - Fans Up With the Lid Closed
 
-    /// The lid is closed, and that matters: the switch is on and the mode is Native.
-    static func closedLidCounts(switchOn: Bool, performanceMode: Bool) -> Bool {
-        switchOn && !performanceMode && Lid.isClosed
+    /// The lid is closed, and that matters: the switch is on.
+    static func closedLidCounts(switchOn: Bool) -> Bool {
+        switchOn && Lid.isClosed
     }
 
-    /// Doesn't look at `systemAsleep` or `performanceSuspended`: with the lid closed macOS mostly doesn't say
-    /// "did wake" or "screen woke", so they would stay set all night.
-    func applyClosedLidCooling(
-        lidClosed: Bool, hottest: Double?, macOSLevel: Double, now: ContinuousClock.Instant = .now
+    /// Cool and the closed lid each say how fast. Every fan gets the faster one, and macOS gets the fans back only
+    /// when neither needs them.
+    ///
+    /// The closed lid doesn't look at `systemAsleep` or `performanceSuspended`: macOS mostly doesn't say
+    /// "did wake" or "screen woke" then, so they would stay set all night.
+    func steerFans(
+        lidClosed: Bool, hottest: Double?, macOSLevel: Double, batterySaverShouldSuppress: Bool = false,
+        now: ContinuousClock.Instant = .now
     ) {
+        var speeds = coolSpeeds(batterySaverShouldSuppress: batterySaverShouldSuppress, at: now)
         guard let helper, helperReady else { return }
         let hadFans = closedLid.level != nil
-        guard let level = closedLid.step(lidClosed: lidClosed, hottest: hottest, now: now) else {
-            if hadFans || (stillToGiveBack && !coolingEngaged) { handFansToAuto(helper: helper) }
-            return
+        if let level = closedLid.step(lidClosed: lidClosed, hottest: hottest, now: now) {
+            lidHadFansAt = now
+            let percent = max(level * 100, speeds.isEmpty ? 0 : performanceCurvePercent)
+            if performanceCurvePercent != percent { performanceCurvePercent = percent }
+            for fan in fans {
+                let rpm = ClosedLidCooling.rpm(
+                    level: level, macOSLevel: macOSLevel, minRPM: fan.minRPM, maxRPM: fan.maxRPM
+                )
+                speeds[fan.id] = max(speeds[fan.id] ?? 0, rpm)
+            }
+        } else if speeds.isEmpty, hadFans || (stillToGiveBack && !coolingEngaged) {
+            handFansToAuto(helper: helper)
         }
-        if performanceCurvePercent != level * 100 { performanceCurvePercent = level * 100 }
         for fan in fans {
-            let rpm = ClosedLidCooling.rpm(
-                level: level, macOSLevel: macOSLevel, minRPM: fan.minRPM, maxRPM: fan.maxRPM
-            )
-            send(rpm, to: fan, helper: helper, now: now)
+            if let rpm = speeds[fan.id] { send(rpm, to: fan, helper: helper, now: now) }
         }
     }
 
@@ -584,9 +597,10 @@ final class FanMonitor: ObservableObject {
 
     // MARK: - Performance Mode Fan Curve
 
-    private func applyPerformanceCurve(batterySaverShouldSuppress: Bool) {
+    /// The speed Cool wants for each fan. Empty: it doesn't need them.
+    private func coolSpeeds(batterySaverShouldSuppress: Bool, at time: ContinuousClock.Instant) -> [Int: Int] {
         // Skip fan commands while system is asleep or performance is suspended (screen lock/sleep)
-        guard !systemAsleep, !performanceSuspended else { return }
+        guard !systemAsleep, !performanceSuspended else { return [:] }
 
         let performanceEnabled = AppSettings.shared.performanceMode && helperReady
 
@@ -602,7 +616,7 @@ final class FanMonitor: ObservableObject {
             batterySaverActive = batterySaving
         }
 
-        guard let helper = helper else { return }
+        guard let helper = helper else { return [:] }
 
         // Cool turned off (or battery saver) → hand fans back to macOS auto
         if wasPerformanceModeActive && !coolOn {
@@ -611,12 +625,12 @@ final class FanMonitor: ObservableObject {
             secondsBelowRelease = 0
             lastEngagementEval = nil
             handFansToAuto(helper: helper)
-            return
+            return [:]
         }
 
         guard coolOn else {
             if coolingEngaged { coolingEngaged = false }
-            return
+            return [:]
         }
         wasPerformanceModeActive = true
 
@@ -651,7 +665,7 @@ final class FanMonitor: ObservableObject {
             if performanceCurvePercent != 0 {
                 performanceCurvePercent = 0
             }
-            return
+            return [:]
         }
 
         if !coolingEngaged {
@@ -660,11 +674,14 @@ final class FanMonitor: ObservableObject {
         }
 
         // One smoothed lap temperature drives every fan. The hold starts from the fans' current speed
-        // so taking over from macOS is seamless. Serious/critical thermal state → 100%
+        // so taking over from macOS is seamless. Not from the closed lid's speed, also not while they still slow
+        // down from it: they would stay loud for minutes. Serious/critical thermal state → 100%
         // (Apple: "Fans are running at maximum speed"), still slew-limited below.
         let smoothed = smoothedLap.map { $0 + PerformanceCurve.smoothing * (lap - $0) } ?? lap
         smoothedLap = smoothed
-        let currentLevel = fans.map { min(max(($0.currentRPM - $0.minRPM) / ($0.maxRPM - $0.minRPM), 0), 1) }.max() ?? 0
+        let lidHadFans = lidHadFansAt.map { time - $0 < .seconds(10) } ?? false
+        let currentLevel = lidHadFans ? 0
+            : fans.map { min(max(($0.currentRPM - $0.minRPM) / ($0.maxRPM - $0.minRPM), 0), 1) }.max() ?? 0
         let control = PerformanceCurve.step(hold: holdFan ?? currentLevel, lapCelsius: smoothed, intent: intent)
         holdFan = control.hold
         let pct = thermalForceEngage ? 1 : control.fan
@@ -674,6 +691,7 @@ final class FanMonitor: ObservableObject {
             performanceCurvePercent = curvePercent
         }
 
+        var speeds: [Int: Int] = [:]
         for fan in fans {
             let desiredRPM = fan.minRPM + pct * (fan.maxRPM - fan.minRPM)
             // Glide from the last command, or from the fan's actual speed when taking over from macOS.
@@ -687,8 +705,9 @@ final class FanMonitor: ObservableObject {
             // Deadband on the unrounded value: a demand sitting on a rounding boundary must not
             // flip the target ±100 RPM every few polls.
             let currentTarget = targetOverrides[fan.id] ?? -1
-            send(Int(abs(rampedRPM - currentTarget) >= 100 ? rounded : currentTarget), to: fan, helper: helper)
+            speeds[fan.id] = Int(abs(rampedRPM - currentTarget) >= 100 ? rounded : currentTarget)
         }
+        return speeds
     }
 
     private func giveBack(_ fanId: Int, helper: HelperConnection) {
@@ -699,7 +718,8 @@ final class FanMonitor: ObservableObject {
 
     private func handFansToAuto(helper: HelperConnection) {
         stillToGiveBack = false
-        for fan in fans {
+        // Cool may be done while the closed lid still needs the fans. `steerFans` gives them back later.
+        for fan in fans where closedLid.level == nil {
             giveBack(fan.id, helper: helper)
         }
         manualOverrides.removeAll()

@@ -25,7 +25,7 @@ A free, open-source macOS menu bar app for monitoring your system and controllin
 
 - **Fan Control** — Live RPM display in the menu bar with per-fan manual speed sliders
 - **Cool modes** — Native (macOS owns fans) · Max (keeps the case under 41 °C) · Ultra (under 38 °C) · Full (fans at 100%). Max and Ultra follow lap temperature (skin, battery and palm-rest sensors): they cool hard while the case is over the limit, then ease down to the quietest fan speed that holds it there
-- **Fans up when closed and very hot** — In Native, with the lid closed: from 95 °C on average over 20 seconds the fans go to 60%, and up to 100% at 100 °C. Below 85 °C for a minute, or when the lid opens, macOS has them back. One switch in Settings, on by default
+- **Fans up when closed and very hot** — In every mode, with the lid closed: from 95 °C on average over 20 seconds the fans go to 60%, and up to 100% at 100 °C. If Max, Ultra or macOS wants them faster, they run faster. It ends below 85 °C for a minute, or when the lid opens. One switch in Settings, on by default
 - **CPU Monitor** — Real-time usage graph, top consuming apps, temperature, and uptime
 - **Memory Monitor** — Usage breakdown with donut chart, pressure, swap, and top consumers
 - **Battery Monitor** — Charge gauge, health percentage, cycle count, and temperature

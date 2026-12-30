@@ -42,7 +42,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("forcePerformanceOnBattery") var forcePerformanceOnBattery = false
     @AppStorage("keepFansOnScreenSleep") var keepFansOnScreenSleep = false
     @AppStorage("keepFansClosedOnPower") var keepFansClosedOnPower = false
-    /// In Native: fans up while the lid is closed and the chip is really hot
+    /// In every mode: fans up while the lid is closed and the chip is really hot
     @AppStorage("closedLidCooling") var closedLidCooling = true
     @AppStorage("launchAtLoginWasSet") private var launchAtLoginWasSet = false
     @AppStorage("showFPS") var showFPS = false

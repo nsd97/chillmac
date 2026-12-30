@@ -45,7 +45,7 @@ struct SettingsView: View {
 
                     Toggle(isOn: $settings.closedLidCooling) {
                         Text("Fans Up When Closed and Very Hot")
-                        Text("In Native, from \(ThermalStatus.menuBarTemperatureText(celsius: ClosedLidCooling.startCelsius, useFahrenheit: settings.useFahrenheit)). Open the lid and macOS has the fans again.")
+                        Text("In every mode, from \(ThermalStatus.menuBarTemperatureText(celsius: ClosedLidCooling.startCelsius, useFahrenheit: settings.useFahrenheit)). It ends when you open the lid.")
                     }
                 }
 

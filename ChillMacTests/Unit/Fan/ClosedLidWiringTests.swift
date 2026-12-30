@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import ChillMac
 
@@ -39,11 +39,14 @@ struct ClosedLidWiringTests {
     }
 
     /// One reading every 2 s, and what the helper heard meanwhile.
-    private func run(from start: Int, to end: Int, celsius: Double, lidClosed: Bool = true, clock: ContinuousClock.Instant) async -> [String] {
+    private func run(
+        from start: Int, to end: Int, celsius: Double, lidClosed: Bool = true, macOSLevel: Double = 0,
+        clock: ContinuousClock.Instant
+    ) async -> [String] {
         helper.heard = []
         for second in stride(from: start, through: end, by: 2) {
-            monitor.applyClosedLidCooling(
-                lidClosed: lidClosed, hottest: celsius, macOSLevel: 0, now: clock + .seconds(second)
+            monitor.steerFans(
+                lidClosed: lidClosed, hottest: celsius, macOSLevel: macOSLevel, now: clock + .seconds(second)
             )
             // The helper's answers arrive on the main queue
             await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
@@ -76,18 +79,115 @@ struct ClosedLidWiringTests {
         #expect(await run(from: 28, to: 60, celsius: 95, lidClosed: false, clock: clock).isEmpty)
     }
 
-    @Test("only a closed lid counts, only in Native, only with the switch on")
+    /// Puts the app in another mode, and back in its old one afterwards.
+    private func inMode(_ mode: CoolIntent, _ body: () async throws -> Void) async rethrows {
+        let before = AppSettings.shared.coolMode
+        AppSettings.shared.setCoolMode(mode)
+        defer { AppSettings.shared.setCoolMode(before) }
+        try await body()
+    }
+
+    @Test("Max and Ultra with a cool case: a hot chip still turns the fans up, never slower than macOS wants",
+          arguments: [CoolIntent.max, .ultra])
+    func coolCase(mode: CoolIntent) async {
+        await inMode(mode) {
+            let clock = ContinuousClock.now
+            monitor.lapTemperature = 30
+            #expect(await run(from: 0, to: 18, celsius: 95, clock: clock).isEmpty)
+            #expect(await run(from: 20, to: 20, celsius: 95, clock: clock) == ["fan 0: 3800", "fan 1: 4100"])
+            #expect(abs(monitor.performanceCurvePercent - 60) < 0.5)
+            #expect(await run(from: 22, to: 22, celsius: 95, macOSLevel: 0.9, clock: clock) == ["fan 0: 4900", "fan 1: 5200"])
+            #expect(await run(from: 24, to: 24, celsius: 95, lidClosed: false, clock: clock) == ["fan 0: macOS", "fan 1: macOS"])
+            #expect(await run(from: 26, to: 60, celsius: 95, lidClosed: false, clock: clock).isEmpty)
+        }
+    }
+
+    @Test("a warm case too: every fan gets the faster speed", arguments: [CoolIntent.max, .ultra])
+    func warmCase(mode: CoolIntent) async throws {
+        try await inMode(mode) {
+            let clock = ContinuousClock.now
+            let limit = try #require(mode.lapLimitCelsius)
+            // At its limit Cool wants about a quarter of the speed
+            monitor.lapTemperature = limit
+            let coolAlone = await run(from: 0, to: 18, celsius: 95, clock: clock)
+            #expect(coolAlone.last == "fan 1: 2600")
+            #expect(await run(from: 20, to: 20, celsius: 95, clock: clock) == ["fan 0: 3800", "fan 1: 4100"])
+
+            // Far above it Cool wants everything, more than the closed lid
+            monitor.lapTemperature = limit + 20
+            let both = await run(from: 22, to: 40, celsius: 95, clock: clock)
+            #expect(both.suffix(2) == ["fan 0: 5300", "fan 1: 5700"])
+            // Never back and forth between the two
+            let left = both.filter { $0.hasPrefix("fan 0") }
+            #expect(left == left.sorted())
+
+            // The lid opens: Cool still needs the fans and keeps them
+            showFans(held: true, speeds: [5300, 5700])
+            #expect(await run(from: 42, to: 50, celsius: 95, lidClosed: false, clock: clock).allSatisfy { !$0.contains("macOS") })
+        }
+    }
+
+    @Test("Cool ends while the closed lid still needs the fans: macOS gets them only when the lid opens")
+    func coolEnds() async {
+        await inMode(.ultra) {
+            let clock = ContinuousClock.now
+            monitor.lapTemperature = 38
+            _ = await run(from: 0, to: 20, celsius: 95, clock: clock)
+            #expect(monitor.coolingEngaged)
+            AppSettings.shared.setCoolMode(.native)
+            #expect(await run(from: 22, to: 22, celsius: 95, clock: clock) == ["fan 0: 3800", "fan 1: 4100"])
+            #expect(await run(from: 24, to: 24, celsius: 95, lidClosed: false, clock: clock) == ["fan 0: macOS", "fan 1: macOS"])
+        }
+    }
+
+    @Test("Cool starts while the closed lid has the fans at full speed: they don't stay loud after it opens")
+    func coolStartsLate() async throws {
+        try await inMode(.ultra) {
+            let clock = ContinuousClock.now
+            monitor.lapTemperature = 30
+            _ = await run(from: 0, to: 20, celsius: 100, clock: clock)
+            showFans(held: true, speeds: [5349, 5777])
+            monitor.lapTemperature = 37.6
+            _ = await run(from: 22, to: 30, celsius: 100, clock: clock)
+            #expect(monitor.coolingEngaged)
+            let after = await run(from: 32, to: 140, celsius: 70, lidClosed: false, clock: clock)
+            let last = try #require(after.last { $0.hasPrefix("fan 0") }.flatMap { Int($0.dropFirst(7)) })
+            #expect(last < 2000)
+        }
+    }
+
+    @Test("the screen is off and Cool pauses: the closed lid still works, and the fans don't stay loud afterwards")
+    func screenOff() async throws {
+        try await inMode(.ultra) {
+            let clock = ContinuousClock.now
+            let macOS = NSWorkspace.shared.notificationCenter
+            monitor.setupSystemObservers()
+            monitor.lapTemperature = 37.6
+            macOS.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+            #expect(await run(from: 0, to: 18, celsius: 95, clock: clock).isEmpty)
+            #expect(await run(from: 20, to: 20, celsius: 95, clock: clock) == ["fan 0: 3800", "fan 1: 4100"])
+
+            // The lid opens before the screen is on. Then Cool goes on, with the fans still fast
+            #expect(await run(from: 22, to: 22, celsius: 95, lidClosed: false, clock: clock) == ["fan 0: macOS", "fan 1: macOS"])
+            showFans(held: false, speeds: [5100, 5500])
+            macOS.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+            let after = await run(from: 24, to: 100, celsius: 70, lidClosed: false, clock: clock)
+            let last = try #require(after.last { $0.hasPrefix("fan 0") }.flatMap { Int($0.dropFirst(7)) })
+            #expect(last < 2000)
+        }
+    }
+
+    @Test("only a closed lid counts, only with the switch on")
     func whenItCounts() {
         let real = Lid.state
         defer { Lid.state = real }
         Lid.state = { true }
-        #expect(FanMonitor.closedLidCounts(switchOn: true, performanceMode: false))
-        #expect(!FanMonitor.closedLidCounts(switchOn: false, performanceMode: false))
-        #expect(!FanMonitor.closedLidCounts(switchOn: true, performanceMode: true))
+        #expect(FanMonitor.closedLidCounts(switchOn: true))
+        #expect(!FanMonitor.closedLidCounts(switchOn: false))
         Lid.state = { false }
-        #expect(!FanMonitor.closedLidCounts(switchOn: true, performanceMode: false))
+        #expect(!FanMonitor.closedLidCounts(switchOn: true))
         Lid.state = { nil }
-        #expect(!FanMonitor.closedLidCounts(switchOn: true, performanceMode: false))
+        #expect(!FanMonitor.closedLidCounts(switchOn: true))
     }
 
     /// Two fans, and the hottest spot at 97 °C. Every other key is missing.
@@ -107,21 +207,23 @@ struct ClosedLidWiringTests {
         }
     }
 
-    @Test("a poll passes the lid and the hottest spot on", arguments: [true, false])
-    func poll(lidClosed: Bool) async throws {
+    @Test("a poll passes the lid and the hottest spot on", arguments: [true, false], CoolIntent.allCases)
+    func poll(lidClosed: Bool, mode: CoolIntent) async throws {
         let real = Lid.state
         defer { Lid.state = real }
         Lid.state = { lidClosed }
         monitor.smc = HotChip(withoutChip: ())
         monitor.fans = []
-        monitor.poll()
-        // It reads on its own queue and comes back to the main one. The hottest spot is published in between.
-        for _ in 0..<200 where monitor.peakTemperature == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(abs(monitor.peakTemperature - 97) < 0.01)
-        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        try await inMode(mode) {
+            monitor.poll()
+            // It reads on its own queue and comes back to the main one. The hottest spot is published in between.
+            for _ in 0..<200 where monitor.peakTemperature == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(abs(monitor.peakTemperature - 97) < 0.01)
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        }
         #expect(monitor.closedLid.isWatchingClosely == lidClosed)
-        // Only with the lid closed the fans are read for the records
-        #expect(monitor.fans.count == (lidClosed ? 2 : 0))
+        // The fans are read for the records only with the lid closed or in a Cool mode
+        #expect(monitor.fans.count == (lidClosed || mode != .native ? 2 : 0))
     }
 
     @Test("the update check asks for this repo's releases, not the original's")
